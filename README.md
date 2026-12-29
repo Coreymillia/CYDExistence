@@ -100,21 +100,25 @@ reveals the whole thought with a smooth fade instead. Subtle occasional
 effects (soft brightness pulse, slow scanline sweep, rare brief glitch) run
 when **SUBTLE EFFECTS** is on and never overlap typing.
 
-### Mode 2 — Animated robot + scrolling thought
+### Mode 2 — Animated robot + replaying thought
 A large robot face fills the upper part of the screen (208×88 head in the
 upper ~1/3, antenna, ears), and the lower viewport uses the **same large
 readable font as Mode 1** (24 chars × 5 visible lines).
 
 - The thought types out in the viewport; the viewport smoothly follows new
   lines while typing.
-- After typing, short messages stay still. Longer messages pause briefly, scroll
-  smoothly back to the top, then scroll vertically at ~16 px/s, hold at the
-  bottom, and loop until the next message arrives.
+- After typing, it holds for a readable pause (3.5–9 s depending on length),
+  then **clears and replays the same message with the same typewriter
+  animation from the top**, repeating until a new message arrives. There is no
+  fast reverse scroll.
+- If **TYPEWRITER is OFF**, the message is shown in full: short thoughts sit
+  static; thoughts taller than 5 lines scroll slowly one-way, pause, then jump
+  cleanly back to the top.
 - Rendering uses a 1-bit 320×104 canvas in RAM (4 KB) blitted row-by-row in
-  RGB565, so scrolling updates only when the text moves (~16 fps) and doesn't
-  use a full 65 KB framebuffer.
-- The robot's mouth animates while it talks; eyes blink, look around, and
-  occasionally follow the scrolling text.
+  RGB565, so updates only when the text moves and no 65 KB framebuffer is
+  needed.
+- The robot's mouth animates while it talks (including during replay typing);
+  eyes blink, look around, and occasionally follow the text as it auto-scrolls.
 - **Expressions** are derived from the thought's mood/text: neutral, curious,
   confused, sad, crying (streaming tears), amused, excited, contemplative.
 - **Rare local events** (no API calls, visual only): looking around, daydreaming,
@@ -131,11 +135,11 @@ and a small **UTC** clock (can be hidden). It ticks once per second. The
 timezone is selectable from Settings → Page 5: **US Eastern, Central,
 Mountain, Arizona, Pacific, Alaska, Hawaii, or UTC** (the web portal has the
 same US/UTC choices plus more). If time hasn't synced it shows `waiting for
-time` / `NTP not synced`. The lower viewport types and scrolls thoughts exactly
+time` / `NTP not synced`. The lower viewport types and replays thoughts exactly
 like Mode 2, and the clock continues ticking during the sleep screensaver.
 
-### Mode 4 — NWS forecast + scrolling thought
-Another upper-panel mode using the same lower scrolling-thought viewport:
+### Mode 4 — NWS forecast + replaying thought
+Another upper-panel mode using the same lower replaying-thought viewport:
 the upper area shows the current **NWS forecast** in smaller lettering with a
 drawn weather icon (sun, moon, partly cloudy, cloud, rain, snow, storm, fog,
 or wind), the period name + temperature (e.g. `TODAY 72F`), short forecast,
@@ -205,7 +209,7 @@ Six pages, with a split **BACK | NEXT** bar at the bottom:
 1. **TYPEWRITER** — ON/OFF (typing animation in both modes)
 2. **SUBTLE EFFECTS** — ON/OFF (Mode 1 idle effects + Mode 2 glitch event)
 3. **SCROLL SPEED** — `<` / `>` cycles SLOW (10 px/s) / NORMAL (16 px/s) /
-   FAST (26 px/s) for Mode 2 long-thought scrolling
+   FAST (26 px/s) for typewriter-off overflow scrolling in Modes 2–4
 4. **HISTORY LOG** — opens the saved message viewer
 
 **Page 5 / 6**

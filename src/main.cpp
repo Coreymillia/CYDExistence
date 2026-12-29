@@ -1274,6 +1274,8 @@ void loop() {
         desired = 255;
     } else if (currentMode == MODE_SCREEN) {
         desired = 220;
+    } else if (currentMode >= MODE_ROBOT && currentMode <= MODE_WEATHER) {
+        desired = 255;  // replay typing modes stay readable
     } else if (nowMs - lastThoughtShownAt < 20000UL) {
         desired = 255;
     } else {

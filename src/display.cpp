@@ -263,6 +263,7 @@ static bool scrollAtBottom = false;
 static bool canvasDirty = true;
 static bool textScrolling = false;
 static uint32_t lastGlitchFrame = 0;
+static bool replayTyping = false;
 
 // ---- robot expressions / local personality events -------------------------
 enum Expr : uint8_t {
@@ -965,6 +966,7 @@ void displayClearAll(int mode) {
 void displayStop() {
     hideCursor();
     typingActive = false;
+    replayTyping = false;
     typingFinished = false;
     faceVisible = false;
     blinkingNow = false;
@@ -1467,9 +1469,16 @@ static void drawMode2Cursor(uint16_t pos) {
     showCursor();
 }
 
+static uint32_t mode2HoldMs() {
+    int ms = 3500 + (int)wrappedLen * 25;
+    if (ms > 9000) ms = 9000;
+    return (uint32_t)ms;
+}
+
 static void updateMode2(uint32_t now) {
-    if (typingActive) {
-        if (now < thinkUntil) {
+    bool revealing = typingActive || replayTyping;
+    if (revealing) {
+        if (typingActive && now < thinkUntil) {
             int x, y;
             if (mode2CursorPos(0, x, y)) {
                 cursorX = x;
@@ -1488,6 +1497,7 @@ static void updateMode2(uint32_t now) {
         }
         int ln = lineForIndex(idx);
         int target = targetScrollForLine(ln);
+        textScrolling = (scrollOffset != target);
         if (scrollOffset < target) {
             scrollOffset++;
             canvasDirty = true;
@@ -1503,47 +1513,67 @@ static void updateMode2(uint32_t now) {
         }
         if (idx >= wrappedLen) {
             typingActive = false;
+            replayTyping = false;
             typingFinished = true;
             finishedAt = now;
             mode2Done = true;
-            mode2PauseUntil = now + 1200;
-            scrollReturning = (scrollOffset > 0);
+            mode2PauseUntil = now + (optTypewriter ? mode2HoldMs() : 0UL);
+            scrollReturning = false;
             scrollAtBottom = false;
-            scrollHoldUntil = now + 600;
-            lastScrollUpdate = now;
             scrollAccum = 0;
+            lastScrollUpdate = now;
+            scrollHoldUntil = now + 600;
+            textScrolling = false;
             hideCursor();
+            if (!optTypewriter) {
+                // Typewriter off: keep short text static; if it overflows, show
+                // the top then slowly scroll once per pass (no reverse scroll).
+                scrollOffset = 0;
+                canvasDirty = true;
+            }
         }
         return;
     }
 
+    if (!mode2Done) return;
+
     bool needBlit = false;
-    if (mode2Done) {
-        if (now >= mode2PauseUntil) {
-            if (maxScroll <= 0) {
-                textScrolling = false;
-            } else if (scrollReturning) {
-                textScrolling = false;
-                if (scrollOffset > 0) {
-                    scrollOffset -= 3;
-                    if (scrollOffset < 0) scrollOffset = 0;
-                    needBlit = true;
-                }
-                if (scrollOffset == 0) {
-                    scrollReturning = false;
-                    scrollAtBottom = false;
-                    scrollHoldUntil = now + 650;
-                    lastScrollUpdate = now;
-                    scrollAccum = 0;
-                }
-            } else if (scrollAtBottom) {
+    if (optTypewriter) {
+        if (wrappedLen > 0 && now >= mode2PauseUntil) {
+            // Replay: clear the viewport and retype the same message from the top.
+            replayTyping = true;
+            typingActive = false;
+            typingFinished = false;
+            activeEvent = EV_NONE;
+            lastGlitchFrame = 0;
+            idx = 0;
+            scrollOffset = 0;
+            scrollAccum = 0;
+            textScrolling = false;
+            nextRevealAt = now;
+            canvasDirty = false;
+            hideCursor();
+            blitMode2Text(0);
+            drawMode2Cursor(0);
+            return;
+        }
+    } else {
+        // Typewriter off: static for short thoughts; smooth one-way scroll for
+        // messages taller than the 5-line viewport, with a clean jump to top.
+        if (maxScroll > 0 && now >= mode2PauseUntil) {
+            if (scrollAtBottom) {
                 textScrolling = false;
                 if (now >= scrollHoldUntil) {
-                    scrollReturning = true;
-                    scrollOffset = maxScroll;
+                    scrollOffset = 0;
+                    scrollAtBottom = false;
+                    scrollAccum = 0;
+                    lastScrollUpdate = now;
+                    scrollHoldUntil = now + 700;
+                    needBlit = true;
                 }
             } else if (now < scrollHoldUntil) {
                 lastScrollUpdate = now;
+                scrollAccum = 0;
                 textScrolling = false;
             } else {
                 textScrolling = true;
@@ -2169,6 +2199,9 @@ void displayStartTyping(const String& text, const String& mood, uint32_t now,
         scrollReturning = false;
         scrollAtBottom = false;
         scrollHoldUntil = 0;
+        replayTyping = false;
+        typingFinished = false;
+        finishedAt = 0;
         textScrolling = false;
         lastScrollUpdate = now;
         lastGlitchFrame = 0;
@@ -2178,7 +2211,7 @@ void displayStartTyping(const String& text, const String& mood, uint32_t now,
             typingFinished = false;
             mode2Done = true;
             finishedAt = 0;
-            mode2PauseUntil = now + 900;
+            mode2PauseUntil = now + 1200;
             scrollHoldUntil = now + 1200;
             hideCursor();
             blitMode2Text(idx);
@@ -2259,6 +2292,9 @@ void displayShowStatic(const String& text, const String& mood, int mode) {
         scrollReturning = false;
         scrollAtBottom = false;
         scrollHoldUntil = now + 1200;
+        replayTyping = false;
+        typingFinished = false;
+        finishedAt = 0;
         textScrolling = false;
         lastScrollUpdate = now;
         lastGlitchFrame = 0;
@@ -2282,7 +2318,7 @@ void displayShowStatic(const String& text, const String& mood, int mode) {
 
 void displayUpdate(uint32_t now) {
     if (faceVisible && (int32_t)(now - nextFaceFrame) >= 0) {
-        bool talking = typingActive && now >= thinkUntil;
+        bool talking = (typingActive && now >= thinkUntil) || replayTyping;
         drawFaceFrame(now, talking);
         nextFaceFrame = now + FACE_INTERVAL_MS;
     }
@@ -2304,7 +2340,7 @@ void displayUpdate(uint32_t now) {
 }
 
 bool displayTypingActive() {
-    return typingActive;
+    return typingActive || replayTyping;
 }
 
 bool displayCursorBlinking() {
