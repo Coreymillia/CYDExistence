@@ -203,10 +203,17 @@ SEND):
   opens Settings. Chat pauses scheduled thoughts, chimes, alerts, savers, and
   the sleep window closes chat.
 
-### Mode 5 — Screensaver gallery
-A pure screensaver mode using the content area below the header (320×212),
-with the header kept alive (mode label, counter, sleep icon, gear/history).
-It randomly cycles through seven locally drawn savers, advancing automatically
+### Mode 5 — Window over savers
+A centered text window framed by the moving saver. Content area is 320×212
+below the header; the panel is **252×148** (global x=34, y=60) with a 2 px
+mood-colored rounded border, solid theme background, and the normal size-2
+large font at **20 chars × 7 visible lines**. Thoughts type and replay exactly
+like Modes 2–4 (type → hold → retype from top; smooth auto-scroll for long
+thoughts), and new Groq thoughts appear directly while in Mode 5.
+
+The seven savers are border-aware: they clear and draw only outside the
+window rectangle (clipped primitives), so the panel is not redrawn every saver
+frame and the animation stays smooth around 20 fps. They advance randomly
 every **2–20 minutes**:
 
 - **DEEP STARS** — slow parallax starfield with occasional shooting star.
@@ -217,16 +224,19 @@ every **2–20 minutes**:
 - **WORMHOLE** — rotating ring tunnel.
 - **TOASTERS** — classic flying toasters.
 
-All seven were rewritten for this project as time-based, 20 fps effects that
-only draw below the header, with no labels/debug text and no extra libraries.
-Thoughts keep generating and saving in the background while Mode 5 is shown;
-switching back to Modes 1–4 shows the latest thought.
+All seven were rewritten for this project as time-based effects below the
+header, with no labels/debug text and no extra libraries.
 
 ### Sleep screensavers
-The sleep window can run only the calm subset (**DEEP STARS, GALAXY, SONAR,
-SPOTLIGHT, GEARS**) at dimmed backlight, rotate them every 2–20 minutes, or use
-CANNED/MIX as described in **Page 6** below. Sleep visuals never consume Groq
-requests and weather/forecast fetching continues.
+The sleep window can use:
+- **VISUAL** — calm subset (**DEEP STARS, GALAXY, SONAR, SPOTLIGHT, GEARS**)
+  as border-aware savers at dimmed backlight, rotating every 2–20 minutes, with
+  the same centered 252×148 text panel showing canned messages.
+- **CANNED** — original typed canned thoughts in the current mode.
+- **MIX** — alternating full-screen calm savers and canned thoughts.
+
+Sleep visuals never consume Groq requests and weather/forecast fetching
+continues.
 
 NWS alerts: when a new alert arrives while awake, a one-time alert notice is
 shown (max **2 per 24 hours**, stored in NVS so reboots don't reset it); the

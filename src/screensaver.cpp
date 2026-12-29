@@ -20,6 +20,201 @@ static inline float clampf(float v, float lo, float hi) {
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
+// ---- border-aware drawing wrappers -----------------------------------------
+// When a hole is set (Mode 5 / sleep VISUAL text window), savers draw only
+// outside the hole. When no hole is set, wrappers pass through directly.
+static bool sHoleOn = false;
+static int sHx = 0, sHy = 0, sHw = 0, sHh = 0;
+
+void saverSetHole(bool enabled, int x, int y, int w, int h) {
+    sHoleOn = enabled;
+    sHx = x;
+    sHy = y;
+    sHw = w;
+    sHh = h;
+}
+
+static inline bool sInsideHole(int x, int y) {
+    return sHoleOn && x >= sHx && x < sHx + sHw && y >= sHy && y < sHy + sHh;
+}
+
+static void sFillRect(int x, int y, int w, int h, uint16_t c) {
+    if (!G || w <= 0 || h <= 0) return;
+    if (!sHoleOn) {
+        G->fillRect(x, y, w, h, c);
+        return;
+    }
+    int x1 = x, y1 = y, x2 = x + w - 1, y2 = y + h - 1;
+    if (x2 < sHx || x1 >= sHx + sHw || y2 < sHy || y1 >= sHy + sHh) {
+        G->fillRect(x, y, w, h, c);
+        return;
+    }
+    if (y1 < sHy) {
+        int hh = sHy - y1;
+        if (hh > h) hh = h;
+        if (hh > 0) G->fillRect(x1, y1, x2 - x1 + 1, hh, c);
+    }
+    int bstart = sHy + sHh;
+    if (y2 >= bstart) {
+        int yy = y1 > bstart ? y1 : bstart;
+        if (yy <= y2) G->fillRect(x1, yy, x2 - x1 + 1, y2 - yy + 1, c);
+    }
+    int my1 = y1 > sHy ? y1 : sHy;
+    int my2 = y2 < sHy + sHh - 1 ? y2 : sHy + sHh - 1;
+    if (my1 <= my2) {
+        if (x1 < sHx) {
+            int xx2 = x2 < sHx - 1 ? x2 : sHx - 1;
+            if (xx2 >= x1) G->fillRect(x1, my1, xx2 - x1 + 1, my2 - my1 + 1, c);
+        }
+        int rx = sHx + sHw;
+        if (x2 >= rx) {
+            int xx1 = x1 > rx ? x1 : rx;
+            if (xx1 <= x2) G->fillRect(xx1, my1, x2 - xx1 + 1, my2 - my1 + 1, c);
+        }
+    }
+}
+
+static void sFillCircle(int cx, int cy, int r, uint16_t c) {
+    if (!G || r < 0) return;
+    if (r == 0) {
+        if (!sInsideHole(cx, cy)) G->fillRect(cx, cy, 1, 1, c);
+        return;
+    }
+    if (!sHoleOn) {
+        G->fillCircle(cx, cy, r, c);
+        return;
+    }
+    if (cx + r < sHx || cx - r >= sHx + sHw || cy + r < sHy ||
+        cy - r >= sHy + sHh) {
+        G->fillCircle(cx, cy, r, c);
+        return;
+    }
+    if (cx - r >= sHx && cx + r < sHx + sHw && cy - r >= sHy &&
+        cy + r < sHy + sHh) {
+        return;  // fully hidden by the window
+    }
+    for (int dy = -r; dy <= r; dy++) {
+        int y = cy + dy;
+        int rem = r * r - dy * dy;
+        if (rem < 0) continue;
+        int hw = (int)sqrtf((float)rem);
+        int x0 = cx - hw;
+        int w = 2 * hw + 1;
+        if (y < sHy || y >= sHy + sHh) G->fillRect(x0, y, w, 1, c);
+        else sFillRect(x0, y, w, 1, c);
+    }
+}
+
+static void sDrawLine(int x0, int y0, int x1, int y1, uint16_t c) {
+    if (!G) return;
+    if (!sHoleOn) {
+        G->drawLine(x0, y0, x1, y1, c);
+        return;
+    }
+    int minx = x0 < x1 ? x0 : x1;
+    int maxx = x0 > x1 ? x0 : x1;
+    int miny = y0 < y1 ? y0 : y1;
+    int maxy = y0 > y1 ? y0 : y1;
+    if (maxx < sHx || minx >= sHx + sHw || maxy < sHy || miny >= sHy + sHh) {
+        G->drawLine(x0, y0, x1, y1, c);
+        return;
+    }
+    float ts[6];
+    int n = 0;
+    ts[n++] = 0.0f;
+    ts[n++] = 1.0f;
+    if (x1 != x0) {
+        float t1 = (float)(sHx - x0) / (float)(x1 - x0);
+        float t2 = (float)(sHx + sHw - x0) / (float)(x1 - x0);
+        if (t1 > 0.001f && t1 < 0.999f) ts[n++] = t1;
+        if (t2 > 0.001f && t2 < 0.999f) ts[n++] = t2;
+    }
+    if (y1 != y0) {
+        float t1 = (float)(sHy - y0) / (float)(y1 - y0);
+        float t2 = (float)(sHy + sHh - y0) / (float)(y1 - y0);
+        if (t1 > 0.001f && t1 < 0.999f) ts[n++] = t1;
+        if (t2 > 0.001f && t2 < 0.999f) ts[n++] = t2;
+    }
+    for (int i = 1; i < n; i++) {
+        float v = ts[i];
+        int j = i - 1;
+        while (j >= 0 && ts[j] > v) {
+            ts[j + 1] = ts[j];
+            j--;
+        }
+        ts[j + 1] = v;
+    }
+    for (int i = 0; i + 1 < n; i++) {
+        float t0 = ts[i], t1 = ts[i + 1];
+        if (t1 - t0 < 0.0005f) continue;
+        float tm = (t0 + t1) * 0.5f;
+        int mx = (int)(x0 + (x1 - x0) * tm + 0.5f);
+        int my = (int)(y0 + (y1 - y0) * tm + 0.5f);
+        if (sInsideHole(mx, my)) continue;
+        int ax = (int)(x0 + (x1 - x0) * t0 + 0.5f);
+        int ay = (int)(y0 + (y1 - y0) * t0 + 0.5f);
+        int bx = (int)(x0 + (x1 - x0) * t1 + 0.5f);
+        int by = (int)(y0 + (y1 - y0) * t1 + 0.5f);
+        if (ax == bx && ay == by) G->fillRect(ax, ay, 1, 1, c);
+        else G->drawLine(ax, ay, bx, by, c);
+    }
+}
+
+static void sDrawCircle(int cx, int cy, int r, uint16_t c) {
+    if (!G || r <= 0) return;
+    if (!sHoleOn) {
+        G->drawCircle(cx, cy, r, c);
+        return;
+    }
+    if (cx + r < sHx || cx - r >= sHx + sHw || cy + r < sHy ||
+        cy - r >= sHy + sHh) {
+        G->drawCircle(cx, cy, r, c);
+        return;
+    }
+    if (cx - r >= sHx && cx + r < sHx + sHw && cy - r >= sHy &&
+        cy + r < sHy + sHh) {
+        return;
+    }
+    int segs = r * 2;
+    if (segs < 24) segs = 24;
+    if (segs > 72) segs = 72;
+    float step = 6.28318f / (float)segs;
+    int px = cx + r, py = cy;
+    for (int i = 1; i <= segs; i++) {
+        float a = step * (float)i;
+        int x = cx + (int)(cosf(a) * r + 0.5f);
+        int y = cy + (int)(sinf(a) * r + 0.5f);
+        sDrawLine(px, py, x, y, c);
+        px = x;
+        py = y;
+    }
+}
+
+static void sDrawRect(int x, int y, int w, int h, uint16_t c) {
+    if (!G || w <= 0 || h <= 0) return;
+    if (!sHoleOn) {
+        G->drawRect(x, y, w, h, c);
+        return;
+    }
+    int x2 = x + w - 1, y2 = y + h - 1;
+    if (x2 < sHx || x >= sHx + sHw || y2 < sHy || y >= sHy + sHh) {
+        G->drawRect(x, y, w, h, c);
+        return;
+    }
+    sDrawLine(x, y, x2, y, c);
+    sDrawLine(x, y2, x2, y2, c);
+    sDrawLine(x, y, x, y2, c);
+    sDrawLine(x2, y, x2, y2, c);
+}
+
+static void sDrawFastHLine(int x, int y, int w, uint16_t c) {
+    sFillRect(x, y, w, 1, c);
+}
+
+static void sDrawFastVLine(int x, int y, int h, uint16_t c) {
+    sFillRect(x, y, 1, h, c);
+}
+
 int saverCount() { return SAVER_COUNT; }
 
 const char* saverName(int id) {
@@ -54,7 +249,7 @@ static void drawDeepStars(uint32_t elapsedMs, bool reset) {
         nextShoot = t + 6.0f + rndf() * 8.0f;
         shootStart = -10.0f;
     }
-    G->fillRect(0, TOP, SCREEN_W, CH, G->color565(2, 3, 9));
+    sFillRect(0, TOP, SCREEN_W, CH, G->color565(2, 3, 9));
     float cx = 160.0f, cy = (float)(TOP + 106);
     for (int i = 0; i < 70; i++) {
         pz[i] -= dt * (9.0f + 3.0f * sinf(t * 0.3f));
@@ -72,7 +267,7 @@ static void drawDeepStars(uint32_t elapsedMs, bool reset) {
         b = constrain(b, 25, 255);
         uint16_t col = G->color565(b, b, min(255, (int)(b * 1.15f)));
         int sz = (pz[i] < 18.0f) ? 2 : 1;
-        G->fillRect(x, y, sz, sz, col);
+        sFillRect(x, y, sz, sz, col);
     }
     if (t >= nextShoot) {
         shootStart = t;
@@ -85,8 +280,8 @@ static void drawDeepStars(uint32_t elapsedMs, bool reset) {
         int sx = shootX + (int)(p * 230.0f);
         int sy = shootY + (int)(p * 65.0f);
         int len = 18;
-        G->drawLine(sx, sy, sx - len, sy - 6, G->color565(210, 225, 255));
-        G->drawLine(sx, sy, sx - len + 2, sy - 5, 0xFFFF);
+        sDrawLine(sx, sy, sx - len, sy - 6, G->color565(210, 225, 255));
+        sDrawLine(sx, sy, sx - len + 2, sy - 5, 0xFFFF);
     }
 }
 
@@ -109,19 +304,19 @@ static void drawGalaxy(uint32_t elapsedMs, bool reset) {
             bgp[i] = rndf() * 6.283f;
         }
     }
-    G->fillRect(0, TOP, SCREEN_W, CH, G->color565(1, 1, 7));
+    sFillRect(0, TOP, SCREEN_W, CH, G->color565(1, 1, 7));
     float cx = 160.0f, cy = (float)(TOP + 106);
-    G->fillCircle((int)cx, (int)cy, 17, G->color565(38, 21, 10));
-    G->fillCircle((int)cx, (int)cy, 10, G->color565(88, 52, 18));
-    G->fillCircle((int)cx, (int)cy, 5, G->color565(165, 112, 42));
-    G->fillCircle((int)cx, (int)cy, 2, 0x0000);
+    sFillCircle((int)cx, (int)cy, 17, G->color565(38, 21, 10));
+    sFillCircle((int)cx, (int)cy, 10, G->color565(88, 52, 18));
+    sFillCircle((int)cx, (int)cy, 5, G->color565(165, 112, 42));
+    sFillCircle((int)cx, (int)cy, 2, 0x0000);
 
     for (int i = 0; i < 28; i++) {
         float tw = 0.55f + 0.45f * sinf(t * 1.3f + bgp[i]);
         int b = (int)(tw * 110.0f);
         int x = (int)bgx[i], y = Y((int)bgy[i]);
         if (y < TOP || y >= TOP + CH) continue;
-        G->fillRect(x, y, 1, 1, G->color565(b / 2, b / 2, b));
+        sFillRect(x, y, 1, 1, G->color565(b / 2, b / 2, b));
     }
     for (int i = 0; i < GAL_N; i++) {
         float r = gr[i];
@@ -138,7 +333,7 @@ static void drawGalaxy(uint32_t elapsedMs, bool reset) {
         uint16_t col = G->color565(constrain(rc, 0, 255), constrain(gc, 0, 255),
                                    constrain(bc, 0, 255));
         int sz = (r < 22.0f) ? 2 : 1;
-        G->fillRect(x, y, sz, sz, col);
+        sFillRect(x, y, sz, sz, col);
         (void)bright;
     }
 }
@@ -154,22 +349,22 @@ static void drawSonar(uint32_t elapsedMs, bool reset) {
             pulseT[i] = -99.0f;
         }
     }
-    G->fillRect(0, TOP, SCREEN_W, CH, G->color565(0, 5, 2));
+    sFillRect(0, TOP, SCREEN_W, CH, G->color565(0, 5, 2));
     int cx = 160, cy = TOP + 106;
     for (int r = 22; r <= 85; r += 21)
-        G->drawCircle(cx, cy, r, G->color565(0, 46, 12));
-    G->drawFastHLine(cx - 85, cy, 170, G->color565(0, 28, 8));
-    G->drawFastVLine(cx, cy - 85, 170, G->color565(0, 28, 8));
+        sDrawCircle(cx, cy, r, G->color565(0, 46, 12));
+    sDrawFastHLine(cx - 85, cy, 170, G->color565(0, 28, 8));
+    sDrawFastVLine(cx, cy - 85, 170, G->color565(0, 28, 8));
 
     float sweep = t * 1.25f;
     for (int k = 13; k >= 1; k--) {
         float a = sweep - k * 0.075f;
         int g = 95 - k * 6;
         if (g < 12) g = 12;
-        G->drawLine(cx, cy, cx + (int)(cosf(a) * 85.0f),
+        sDrawLine(cx, cy, cx + (int)(cosf(a) * 85.0f),
                     cy + (int)(sinf(a) * 85.0f), G->color565(0, g, (int)(g * 0.35f)));
     }
-    G->drawLine(cx, cy, cx + (int)(cosf(sweep) * 85.0f),
+    sDrawLine(cx, cy, cx + (int)(cosf(sweep) * 85.0f),
                 cy + (int)(sinf(sweep) * 85.0f), G->color565(0, 235, 80));
 
     for (int i = 0; i < 4; i++) {
@@ -182,13 +377,13 @@ static void drawSonar(uint32_t elapsedMs, bool reset) {
         if (fabsf(diff) < 0.11f && t - pulseT[i] > 1.2f) pulseT[i] = t;
         if (t - pulseT[i] < 2.4f) {
             float age = t - pulseT[i];
-            G->fillCircle(x, y, 3, G->color565(255, 240, 120));
+            sFillCircle(x, y, 3, G->color565(255, 240, 120));
             int rr = 5 + (int)(age * 10.0f);
             int g = 180 - (int)(age * 60.0f);
             if (g < 20) g = 20;
-            G->drawCircle(x, y, rr, G->color565(g, g, 0));
+            sDrawCircle(x, y, rr, G->color565(g, g, 0));
         } else {
-            G->fillRect(x - 1, y - 1, 3, 3, G->color565(0, 110, 35));
+            sFillRect(x - 1, y - 1, 3, 3, G->color565(0, 110, 35));
         }
     }
 }
@@ -205,16 +400,18 @@ static const SpotObj SPOT_OBJS[5] = {
 static void drawSpotlight(uint32_t elapsedMs, bool reset) {
     (void)reset;
     float t = elapsedMs * 0.001f;
-    G->fillRect(0, TOP, SCREEN_W, CH, G->color565(3, 3, 6));
+    sFillRect(0, TOP, SCREEN_W, CH, G->color565(3, 3, 6));
     int sx = 160 + (int)(sinf(t * 0.36f) * 104.0f);
     int sy = TOP + 106 + (int)(cosf(t * 0.27f) * 28.0f);
     int radius = 74;
-    for (int r = radius; r >= 8; r -= 6) {
+    for (int i = 0; i < 5; i++) {
+        int r = radius - i * 16;
+        if (r < 8) break;
         float p = 1.0f - (float)r / radius;
         int rr = (int)(18 + 118 * p);
         int gg = (int)(16 + 105 * p);
         int bb = (int)(10 + 70 * p);
-        G->fillCircle(sx, sy, r, G->color565(rr, gg, bb));
+        sFillCircle(sx, sy, r, G->color565(rr, gg, bb));
     }
     for (int i = 0; i < 5; i++) {
         int x = SPOT_OBJS[i].x;
@@ -225,9 +422,9 @@ static void drawSpotlight(uint32_t elapsedMs, bool reset) {
             int rr = (int)(SPOT_OBJS[i].cr * (0.35f + 0.65f * p));
             int gg = (int)(SPOT_OBJS[i].cg * (0.35f + 0.65f * p));
             int bb = (int)(SPOT_OBJS[i].cb * (0.35f + 0.65f * p));
-            G->fillCircle(x, y, SPOT_OBJS[i].r, G->color565(rr, gg, bb));
+            sFillCircle(x, y, SPOT_OBJS[i].r, G->color565(rr, gg, bb));
         } else {
-            G->drawCircle(x, y, SPOT_OBJS[i].r, G->color565(26, 26, 32));
+            sDrawCircle(x, y, SPOT_OBJS[i].r, G->color565(26, 26, 32));
         }
     }
 }
@@ -244,7 +441,7 @@ static const GearDef GEARS[5] = {
 static void drawGears(uint32_t elapsedMs, bool reset) {
     (void)reset;
     float t = elapsedMs * 0.001f;
-    G->fillRect(0, TOP, SCREEN_W, CH, G->color565(5, 7, 11));
+    sFillRect(0, TOP, SCREEN_W, CH, G->color565(5, 7, 11));
     for (int gi = 0; gi < 5; gi++) {
         const GearDef& g = GEARS[gi];
         float ang = t * g.speed;
@@ -252,16 +449,16 @@ static void drawGears(uint32_t elapsedMs, bool reset) {
         uint16_t body = G->color565(g.cr, g.cg, g.cb);
         uint16_t edge = G->color565(min(255, g.cr + 65), min(255, g.cg + 65),
                                     min(255, g.cb + 65));
-        G->fillCircle(cx, cy, g.r, body);
-        G->drawCircle(cx, cy, g.r, edge);
+        sFillCircle(cx, cy, g.r, body);
+        sDrawCircle(cx, cy, g.r, edge);
         for (int k = 0; k < g.teeth; k++) {
             float a = ang + k * 6.28318f / g.teeth;
             int tx = cx + (int)(cosf(a) * (g.r + 3));
             int ty = cy + (int)(sinf(a) * (g.r + 3));
-            G->fillRect(tx - 2, ty - 2, 4, 4, edge);
+            sFillRect(tx - 2, ty - 2, 4, 4, edge);
         }
-        G->fillCircle(cx, cy, max(4, g.r / 3), G->color565(22, 26, 32));
-        G->fillCircle(cx, cy, max(2, g.r / 7), edge);
+        sFillCircle(cx, cy, max(4, g.r / 3), G->color565(22, 26, 32));
+        sFillCircle(cx, cy, max(2, g.r / 7), edge);
     }
 }
 
@@ -269,7 +466,7 @@ static void drawGears(uint32_t elapsedMs, bool reset) {
 static void drawWormhole(uint32_t elapsedMs, bool reset) {
     (void)reset;
     float t = elapsedMs * 0.001f;
-    G->fillRect(0, TOP, SCREEN_W, CH, 0x0000);
+    sFillRect(0, TOP, SCREEN_W, CH, 0x0000);
     float cx = 160.0f, cy = (float)(TOP + 106);
     const int RINGS = 8, SEGS = 12;
     for (int ring = 0; ring < RINGS; ring++) {
@@ -287,18 +484,18 @@ static void drawWormhole(uint32_t elapsedMs, bool reset) {
             int x = (int)(cx + cosf(a) * rr);
             int y = (int)(cy + sinf(a) * rr);
             if (seg == 0) { fx = x; fy = y; }
-            else G->drawLine(px, py, x, y, col);
+            else sDrawLine(px, py, x, y, col);
             px = x;
             py = y;
         }
-        G->drawLine(px, py, fx, fy, col);
+        sDrawLine(px, py, fx, fy, col);
     }
     for (int i = 0; i < 6; i++) {
         float a = t * 2.4f + i * 1.047f;
         int r = 5 + i * 2;
         int x = (int)(cx + cosf(a) * r);
         int y = (int)(cy + sinf(a) * r);
-        G->fillRect(x - 1, y - 1, 3, 3, G->color565(235, 235, 255));
+        sFillRect(x - 1, y - 1, 3, 3, G->color565(235, 235, 255));
     }
 }
 
@@ -319,15 +516,15 @@ static void drawToasters(uint32_t elapsedMs, bool reset) {
             ts[i].phase = rndf() * 6.283f;
         }
     }
-    G->fillRect(0, TOP, SCREEN_W, CH, G->color565(7, 11, 24));
+    sFillRect(0, TOP, SCREEN_W, CH, G->color565(7, 11, 24));
     // slow clouds
     for (int i = 0; i < 4; i++) {
         float cx = fmodf(i * 97.0f + t * (i % 2 ? 5.0f : -4.0f), 390.0f) - 35.0f;
         int cy = TOP + 24 + i * 44;
         uint16_t cc = G->color565(20, 28, 48);
-        G->fillCircle((int)cx, cy, 12, cc);
-        G->fillCircle((int)cx + 11, cy + 2, 9, cc);
-        G->fillCircle((int)cx - 11, cy + 3, 8, cc);
+        sFillCircle((int)cx, cy, 12, cc);
+        sFillCircle((int)cx + 11, cy + 2, 9, cc);
+        sFillCircle((int)cx - 11, cy + 3, 8, cc);
     }
     uint16_t body = G->color565(190, 196, 204);
     uint16_t edge = G->color565(115, 122, 132);
@@ -342,24 +539,24 @@ static void drawToasters(uint32_t elapsedMs, bool reset) {
         float bob = sinf(t * 2.3f + ts[i].phase) * 6.0f;
         int x = (int)ts[i].x;
         int y = Y((int)(ts[i].y + bob));
-        G->fillRect(x, y, 26, 17, body);
-        G->drawRect(x, y, 26, 17, edge);
-        G->fillRect(x + 4, y + 3, 5, 11, slot);
-        G->fillRect(x + 11, y + 3, 5, 11, slot);
-        G->fillRect(x + 18, y + 3, 5, 11, slot);
-        G->fillCircle(x + 23, y + 5, 2, edge);
-        G->fillCircle(x + 23, y + 12, 2, edge);
+        sFillRect(x, y, 26, 17, body);
+        sDrawRect(x, y, 26, 17, edge);
+        sFillRect(x + 4, y + 3, 5, 11, slot);
+        sFillRect(x + 11, y + 3, 5, 11, slot);
+        sFillRect(x + 18, y + 3, 5, 11, slot);
+        sFillCircle(x + 23, y + 5, 2, edge);
+        sFillCircle(x + 23, y + 12, 2, edge);
         int flap = (int)(sinf(t * 8.0f + ts[i].phase) * 5.0f);
         uint16_t wing = 0xFFFF;
-        G->drawLine(x - 2, y + 5, x - 12, y - 3 + flap, wing);
-        G->drawLine(x - 2, y + 9, x - 12, y + 3 + flap, wing);
-        G->drawLine(x - 12, y - 3 + flap, x - 12, y + 3 + flap, wing);
-        G->drawLine(x + 28, y + 5, x + 38, y - 3 + flap, wing);
-        G->drawLine(x + 28, y + 9, x + 38, y + 3 + flap, wing);
-        G->drawLine(x + 38, y - 3 + flap, x + 38, y + 3 + flap, wing);
+        sDrawLine(x - 2, y + 5, x - 12, y - 3 + flap, wing);
+        sDrawLine(x - 2, y + 9, x - 12, y + 3 + flap, wing);
+        sDrawLine(x - 12, y - 3 + flap, x - 12, y + 3 + flap, wing);
+        sDrawLine(x + 28, y + 5, x + 38, y - 3 + flap, wing);
+        sDrawLine(x + 28, y + 9, x + 38, y + 3 + flap, wing);
+        sDrawLine(x + 38, y - 3 + flap, x + 38, y + 3 + flap, wing);
         if (sinf(t * 2.7f + ts[i].phase) > 0.86f) {
-            G->fillRect(x + 11, y - 7, 7, 5, G->color565(205, 155, 100));
-            G->drawRect(x + 11, y - 7, 7, 5, G->color565(130, 85, 45));
+            sFillRect(x + 11, y - 7, 7, 5, G->color565(205, 155, 100));
+            sDrawRect(x + 11, y - 7, 7, 5, G->color565(130, 85, 45));
         }
     }
 }

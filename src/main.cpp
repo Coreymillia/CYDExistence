@@ -501,10 +501,14 @@ static void renderMain() {
     } else if (currentMode == MODE_SCREEN) {
         stopSaver();
         refreshHeader();
-        displayClearContent();
         uint32_t now = millis();
+        saverSetHole(true, WIN_X, WIN_Y, WIN_W, WIN_H);
         startMode5Saver(now);
         updateSaver(now);
+        if (haveThought)
+            displayShowStatic(lastThoughtText, lastThoughtMood, MODE_SCREEN);
+        else
+            displayShowStatic("", "", MODE_SCREEN);
     } else {
         stopSaver();
         refreshHeader();
@@ -1284,7 +1288,8 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
         lastThoughtMood = r.mood;
         haveThought = true;
         historyAdd(r.thought, r.mood, t > 0 ? (uint32_t)t : 0);
-        if (!settingsOpen && !historyOpen && currentMode != MODE_SCREEN) {
+        if (!settingsOpen && !historyOpen && !questionOpen && !chatOpen &&
+            !announceActive) {
             displayStartTyping(r.thought, r.mood, nowMs, currentMode);
         }
         displayMoodLed(r.mood);
@@ -1745,18 +1750,29 @@ void loop() {
             sleepReinitNeeded = false;
             nextCannedAt = 0;
             if (activeSleepStyle == 0) {
+                saverSetHole(false);
                 sleepVisualActive = false;
                 nextCannedAt = nowMs + 2500UL;
-            } else {
+            } else if (activeSleepStyle == 1) {
+                // Sleep VISUAL: calm border savers + center window with canned
+                // messages, same layout as Mode 5.
+                saverSetHole(true, WIN_X, WIN_Y, WIN_W, WIN_H);
                 sleepVisualActive = true;
                 int s = pickSaver(true, lastSleepSaver);
                 lastSleepSaver = s;
                 startSaver(s, nowMs);
                 updateSaver(nowMs);
-                uint32_t dur = (activeSleepStyle == 1)
-                                   ? randomSaverIntervalMs()
-                                   : (2UL + (esp_random() % 9UL)) * 60000UL;
-                sleepPhaseUntil = nowMs + dur;
+                displayShowStatic("", "", MODE_SCREEN);
+                nextCannedAt = nowMs + 2500UL;
+                sleepPhaseUntil = nowMs + randomSaverIntervalMs();
+            } else {
+                saverSetHole(false);
+                sleepVisualActive = true;
+                int s = pickSaver(true, lastSleepSaver);
+                lastSleepSaver = s;
+                startSaver(s, nowMs);
+                updateSaver(nowMs);
+                sleepPhaseUntil = nowMs + (2UL + (esp_random() % 9UL)) * 60000UL;
             }
         }
         if (sleepVisualActive) {
@@ -1778,6 +1794,22 @@ void loop() {
                 }
             }
             if (sleepVisualActive) {
+                if (activeSleepStyle == 1) {
+                    if (!displayTypingActive() && nowMs >= nextCannedAt) {
+                        String text, mood;
+                        getSleepCanned(sleepCannedIndex, text, mood);
+                        sleepCannedIndex = (sleepCannedIndex + 1) % sleepCannedCount();
+                        lastThoughtText = text;
+                        lastThoughtMood = mood;
+                        haveThought = true;
+                        displayStartTyping(text, mood, nowMs, MODE_SCREEN);
+                        displayMoodLed(mood);
+                        lastThoughtShownAt = nowMs;
+                        nextCannedAt = nowMs + 55000UL + (esp_random() % 45000UL);
+                        Serial.println("[sleep] visual canned message");
+                    }
+                    displayUpdate(nowMs);
+                }
                 updateSaver(nowMs);
                 setBacklight(80);
                 delay(8);
@@ -1790,6 +1822,7 @@ void loop() {
             stopSaver();
             drawAppHeader(true);
             displayClearContent();
+            saverSetHole(false);
             int s = pickSaver(true, lastSleepSaver);
             lastSleepSaver = s;
             startSaver(s, nowMs);

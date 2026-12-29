@@ -257,6 +257,12 @@ static const uint32_t TEAR_DURATION_MS = 1800;
 // ---- mode 2 text viewport / scrolling state -------------------------------
 static SafeCanvasMono* textCanvas = nullptr;
 static bool canvasReady = false;
+static SafeCanvasMono* m5Canvas = nullptr;
+static bool m5CanvasReady = false;
+static int vpX = 0, vpY = M2_TEXT_Y, vpW = SCREEN_W, vpH = M2_TEXT_H,
+           vpPad = M2_PAD;
+static SafeCanvasMono* vpCanvas = nullptr;
+static bool vpCanvasReady = false;
 static bool mode2Done = false;
 static int scrollOffset = 0;
 static int maxScroll = 0;
@@ -300,7 +306,37 @@ static void setLayout(int mode) {
         cursorOY = 3;
         cursorW = 8;
         cursorH = 11;
+        vpX = 0;
+        vpY = M2_TEXT_Y;
+        vpW = SCREEN_W;
+        vpH = M2_TEXT_H;
+        vpPad = M2_PAD;
+        vpCanvas = textCanvas;
+        vpCanvasReady = canvasReady;
+    } else if (mode == MODE_SCREEN) {
+        // centered window panel: 20 chars x 7 visible lines, size 2
+        fontSize = 2;
+        charW = 12;
+        charH = 16;
+        lineH = 18;
+        marginX = 0;
+        textTop = WIN_VIEW_Y + 5;
+        charsPerLine = 20;
+        maxLines = 20;
+        cursorOX = 2;
+        cursorOY = 3;
+        cursorW = 8;
+        cursorH = 11;
+        vpX = WIN_VIEW_X;
+        vpY = WIN_VIEW_Y;
+        vpW = WIN_VIEW_W;
+        vpH = WIN_VIEW_H;
+        vpPad = 5;
+        vpCanvas = m5Canvas;
+        vpCanvasReady = m5CanvasReady;
     } else {
+        vpCanvas = nullptr;
+        vpCanvasReady = false;
         fontSize = 2;
         charW = 12;
         charH = 16;
@@ -484,6 +520,13 @@ void displayBegin(bool invert, bool colorSwap) {
     } else {
         canvasReady = false;
         Serial.println("[display] text canvas allocation failed");
+    }
+    m5Canvas = new SafeCanvasMono(WIN_VIEW_W, WIN_VIEW_H);
+    if (m5Canvas && m5Canvas->begin()) {
+        m5CanvasReady = true;
+    } else {
+        m5CanvasReady = false;
+        Serial.println("[display] window canvas allocation failed");
     }
     mainCanvas = new SafeCanvasMono(SCREEN_W, SCREEN_H - HEADER_H);
     if (mainCanvas && mainCanvas->begin()) {
@@ -1423,36 +1466,44 @@ static void drawGlitchBars(uint32_t now) {
 }
 
 static void drawMode2TextToCanvas(uint16_t visChars) {
-    if (!canvasReady || !textCanvas) return;
-    uint8_t* fb = textCanvas->getFramebuffer();
-    memset(fb, 0, (size_t)M2_TEXT_H * ((SCREEN_W + 7) / 8));
-    textCanvas->setTextSize(2);
-    textCanvas->setTextColor(0xFFFF);
+    if (!vpCanvasReady || !vpCanvas) return;
+    uint8_t* fb = vpCanvas->getFramebuffer();
+    memset(fb, 0, (size_t)vpH * ((vpW + 7) / 8));
+    vpCanvas->setTextSize(2);
+    vpCanvas->setTextColor(0xFFFF);
     for (uint8_t ln = 0; ln < lineCount; ln++) {
-        int y = M2_PAD + (int)ln * M2_LINE_H - scrollOffset;
-        if (y + charH <= 0 || y >= M2_TEXT_H) continue;
+        int y = vpPad + (int)ln * lineH - scrollOffset;
+        if (y + charH <= 0 || y >= vpH) continue;
         for (uint8_t k = 0; k < lineLen[ln]; k++) {
             uint16_t wi = (uint16_t)lineStart[ln] + k;
             if (wi >= visChars) break;
             char c = wrapped[wi];
             if (c == '\n' || c == '\r') continue;
-            textCanvas->setCursor(marginX + (int)k * charW, y);
+            vpCanvas->setCursor(marginX + (int)k * charW, y);
             char b[2] = {c, '\0'};
-            textCanvas->print(b);
+            vpCanvas->print(b);
         }
     }
 }
 
 static void blitMode2Text(uint16_t visChars) {
-    if (!canvasReady || !textCanvas) return;
+    if (!vpCanvasReady || !vpCanvas) return;
     drawMode2TextToCanvas(visChars);
-    gfx->blitMono(0, M2_TEXT_Y, textCanvas->getFramebuffer(), SCREEN_W,
-                  M2_TEXT_H, thoughtColor, bgColor);
+    gfx->blitMono(vpX, vpY, vpCanvas->getFramebuffer(), vpW, vpH,
+                  thoughtColor, bgColor);
+}
+
+static void drawWindowFrame() {
+    uint16_t bc = thoughtColor ? thoughtColor : HDR_ACTIVE;
+    gfx->fillRoundRect(WIN_X, WIN_Y, WIN_W, WIN_H, 10, bgColor);
+    gfx->drawRoundRect(WIN_X, WIN_Y, WIN_W, WIN_H, 10, bc);
+    gfx->drawRoundRect(WIN_X + 1, WIN_Y + 1, WIN_W - 2, WIN_H - 2, 9, bc);
 }
 
 static int computeMaxScroll() {
-    int contentH = (int)lineCount * M2_LINE_H;
-    int ms = contentH - M2_VISIBLE_H;
+    int contentH = (int)lineCount * lineH;
+    int visible = vpH - 2 * vpPad;
+    int ms = contentH - visible;
     return ms > 0 ? ms : 0;
 }
 
@@ -1466,7 +1517,7 @@ static int lineForIndex(uint16_t pos) {
 }
 
 static int targetScrollForLine(int ln) {
-    int target = M2_PAD + ln * M2_LINE_H + charH - (M2_TEXT_H - M2_PAD);
+    int target = vpPad + ln * lineH + charH - (vpH - vpPad);
     if (target < 0) target = 0;
     if (target > maxScroll) target = maxScroll;
     return target;
@@ -1474,18 +1525,17 @@ static int targetScrollForLine(int ln) {
 
 static bool mode2CursorPos(uint16_t pos, int& x, int& y) {
     if (lineCount == 0) {
-        x = marginX;
-        y = M2_TEXT_Y + M2_PAD;
+        x = vpX + marginX;
+        y = vpY + vpPad;
         return true;
     }
     int ln = lineForIndex(pos);
     int col = (int)pos - (int)lineStart[ln];
     if (col < 0) col = 0;
     if (col > lineLen[ln]) col = lineLen[ln];
-    x = marginX + col * charW;
-    y = M2_TEXT_Y + M2_PAD + ln * M2_LINE_H - scrollOffset;
-    return (x <= SCREEN_W - charW && y >= M2_TEXT_Y &&
-            y + charH <= M2_TEXT_Y + M2_TEXT_H);
+    x = vpX + marginX + col * charW;
+    y = vpY + vpPad + ln * lineH - scrollOffset;
+    return (x <= SCREEN_W - charW && y >= vpY && y + charH <= vpY + vpH);
 }
 
 static void drawMode2Cursor(uint16_t pos) {
@@ -2731,6 +2781,61 @@ void displayStartTyping(const String& text, const String& mood, uint32_t now,
     baseExpr = deriveExpression(mood, text);
     contentActive = true;
 
+    if (mode == MODE_SCREEN) {
+        // Centered window over the border-aware saver; do not clear the border.
+        uint32_t thinkPause = 900 + (esp_random() % 900);
+        thinkUntil = now + thinkPause;
+        nextRevealAt = thinkUntil;
+        finishedAt = 0;
+        idx = 0;
+        canvasDirty = true;
+        wrapText(text);
+        maxScroll = computeMaxScroll();
+        scrollOffset = 0;
+        scrollAccum = 0;
+        mode2Done = false;
+        mode2PauseUntil = 0;
+        scrollReturning = false;
+        scrollAtBottom = false;
+        scrollHoldUntil = 0;
+        replayTyping = false;
+        typingFinished = false;
+        textScrolling = false;
+        lastScrollUpdate = now;
+        lastGlitchFrame = 0;
+        if (!optTypewriter) {
+            idx = wrappedLen;
+            typingActive = false;
+            mode2Done = true;
+            mode2PauseUntil = now + 1200;
+            scrollHoldUntil = now + 1200;
+            hideCursor();
+            drawWindowFrame();
+            blitMode2Text(idx);
+            canvasDirty = false;
+            return;
+        }
+        typingActive = wrappedLen > 0;
+        if (!typingActive) {
+            typingFinished = true;
+            mode2Done = true;
+            finishedAt = now;
+            mode2PauseUntil = now + 1200;
+            scrollHoldUntil = now + 600;
+            idx = wrappedLen;
+        }
+        hideCursor();
+        drawWindowFrame();
+        blitMode2Text(idx);
+        canvasDirty = false;
+        if (wrappedLen > 0) {
+            cursorShown = false;
+            drawMode2Cursor(0);
+            blinkingNow = true;
+        }
+        return;
+    }
+
     gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
 
     uint32_t thinkPause = 900 + (esp_random() % 900);
@@ -2848,9 +2953,35 @@ void displayShowStatic(const String& text, const String& mood, int mode) {
     thoughtColor = textColorForMood(mood);
     baseExpr = deriveExpression(mood, text);
     contentActive = true;
+    uint32_t now = millis();
+
+    if (mode == MODE_SCREEN) {
+        wrapText(text);
+        idx = wrappedLen;
+        maxScroll = computeMaxScroll();
+        scrollOffset = 0;
+        scrollAccum = 0;
+        typingActive = false;
+        typingFinished = false;
+        mode2Done = true;
+        mode2PauseUntil = now + 1200;
+        scrollReturning = false;
+        scrollAtBottom = false;
+        scrollHoldUntil = now + 1200;
+        replayTyping = false;
+        finishedAt = 0;
+        textScrolling = false;
+        lastScrollUpdate = now;
+        lastGlitchFrame = 0;
+        hideCursor();
+        drawWindowFrame();
+        blitMode2Text(idx);
+        canvasDirty = false;
+        return;
+    }
+
     gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
 
-    uint32_t now = millis();
     if (mode == MODE_ROBOT || mode == MODE_CLOCK || mode == MODE_WEATHER) {
         if (mode == MODE_ROBOT) {
             faceColor = thoughtColor;
@@ -2935,6 +3066,10 @@ void displayUpdate(uint32_t now) {
         return;
     }
     if (layoutMode == MODE_WEATHER && contentActive) {
+        updateMode2(now);
+        return;
+    }
+    if (layoutMode == MODE_SCREEN && contentActive) {
         updateMode2(now);
         return;
     }

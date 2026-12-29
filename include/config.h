@@ -86,6 +86,16 @@
 #define CHAT_ROW_GAP 3
 #define CHAT_MAX_INPUT 120
 
+// Mode 5 centered text window (global screen coordinates)
+#define WIN_X 34
+#define WIN_Y 60
+#define WIN_W 252
+#define WIN_H 148
+#define WIN_VIEW_X 40
+#define WIN_VIEW_Y 66
+#define WIN_VIEW_W 240
+#define WIN_VIEW_H 136
+
 // Settings rows
 #define SET_ROW_X    10
 #define SET_ROW_W    300
