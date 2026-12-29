@@ -31,6 +31,8 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                              const String& lat, const String& lon);
 void displayDrawEditor(const String& title, const String& value);
 const char* displayEditorKeyLabel(int idx);  // 0..15, row-major
+void displayDrawHistory(const String& text, const String& mood,
+                        const String& timeStr, int index, int count);
 
 // Thought views (draw inside the content area, below the header)
 void displayStartTyping(const String& text, const String& mood, uint32_t now,

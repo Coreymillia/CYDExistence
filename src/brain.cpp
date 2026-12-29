@@ -98,7 +98,7 @@ String buildPrompt(const Settings& s, const Memory& m, const String& category,
         p += "Local time: " + formatLocalTime(now) + ".\n";
         p += "UTC time: " + formatUtcTime(now) + ".\n";
         p += "You have been awake for " + String(uptimeMs / 60000UL) +
-             " minutes since this boot (boot number " + String(m.bootCount) + ").\n";
+             " minutes since this boot (session number " + String(m.bootCount) + ").\n";
         if (m.birthEpoch > 0 && now > (time_t)m.birthEpoch) {
             uint32_t ageDays = (uint32_t)((now - (time_t)m.birthEpoch) / 86400UL);
             p += "You have existed for " + String(ageDays) + " days.\n";
@@ -123,9 +123,11 @@ String buildPrompt(const Settings& s, const Memory& m, const String& category,
              String(m.dayCount) + ".\n";
     } else {
         p += "You have been awake for " + String(uptimeMs / 60000UL) +
-             " minutes since this boot (boot number " + String(m.bootCount) + ").\n";
+             " minutes since this boot (session number " + String(m.bootCount) + ").\n";
         p += "You cannot tell what time it is right now.\n";
     }
+    p += "You have generated " + String(m.totalThoughts) +
+         " thoughts in total since you were created.\n";
 
     if (m.pendingTouches > 0) {
         p += "Since your last thought, something touched the glass of your screen " +
@@ -157,7 +159,7 @@ String buildPrompt(const Settings& s, const Memory& m, const String& category,
         }
     }
     if (m.wonderCount > 0) {
-        p += "Things you have been wondering about:\n";
+        p += "Recurring subjects you keep coming back to:\n";
         for (uint8_t i = 0; i < m.wonderCount; i++) {
             p += "- ";
             p += m.wonders[i];

@@ -3,7 +3,9 @@
 #include "settings.h"
 #include <Arduino_GFX_Library.h>
 #include <display/Arduino_ILI9341.h>
+#include <canvas/Arduino_Canvas_Mono.h>
 #include <math.h>
+#include <string.h>
 
 // ---- display hardware (same wiring as the working Cosmic-CYD project) -----
 static Arduino_DataBus* bus =
@@ -37,12 +39,51 @@ public:
         _bus->endWrite();
     }
 
+    // Fast 1-bit bitmap blit: sets the window once and streams RGB565 rows.
+    // Used for the mode-2 scrolling text viewport (much faster than per-pixel
+    // drawBitmap, which re-sets the address window for every pixel).
+    void blitMono(int16_t x, int16_t y, const uint8_t* bitmap, int16_t w,
+                  int16_t h, uint16_t fg, uint16_t bg) {
+        if (!bitmap || w <= 0 || h <= 0 || w > SCREEN_W) return;
+        int16_t byteW = (w + 7) / 8;
+        static uint32_t rowBuf[SCREEN_W / 2];
+        uint8_t* bytes = (uint8_t*)rowBuf;
+        _bus->beginWrite();
+        writeAddrWindow(x, y, w, h);
+        for (int16_t j = 0; j < h; j++) {
+            const uint8_t* row = bitmap + (int32_t)j * byteW;
+            uint8_t* out = bytes;
+            for (int16_t i = 0; i < w; i++) {
+                bool on = (row[i >> 3] & (0x80 >> (i & 7))) != 0;
+                uint16_t c = on ? fg : bg;
+                *out++ = (uint8_t)(c >> 8);
+                *out++ = (uint8_t)(c & 0xFF);
+            }
+            _bus->writeBytes(bytes, (uint32_t)w * 2);
+        }
+        _bus->endWrite();
+    }
+
 private:
     bool colorSwap = false;
 };
 
 static ExistenceDisplay* gfx =
     new ExistenceDisplay(bus, GFX_NOT_DEFINED, GFX_ROTATION);
+
+// Arduino_Canvas_Mono does not bounds-check writePixelPreclipped, so a text
+// line partially scrolled past the top of the viewport (negative y) would
+// write before the framebuffer. This subclass clips safely.
+class SafeCanvasMono : public Arduino_Canvas_Mono {
+public:
+    SafeCanvasMono(int16_t w, int16_t h)
+        : Arduino_Canvas_Mono(w, h, nullptr) {}
+
+    void writePixelPreclipped(int16_t x, int16_t y, uint16_t color) override {
+        if (x < 0 || y < 0 || x >= _canvas_width || y >= _canvas_height) return;
+        Arduino_Canvas_Mono::writePixelPreclipped(x, y, color);
+    }
+};
 
 // ---- LEDC channels ---------------------------------------------------------
 static const uint8_t BL_CH = 7;
@@ -112,15 +153,27 @@ void displaySetColors(uint8_t bgIndex, uint8_t textIndex) {
 }
 
 // ---- layout (set per mode) -------------------------------------------------
+static int layoutMode = MODE_CALM;
 static uint8_t fontSize = 2;
 static int charW = 12, charH = 16, lineH = 18;
 static int marginX = 14, textTop = HEADER_H + 8;
 static int charsPerLine = 24, maxLines = 10;
 static int cursorOX = 2, cursorOY = 3, cursorW = 8, cursorH = 11;
 
+// mode 2: robot takes the upper ~1/3, big text scrolls in the lower viewport
+static const int M2_TEXT_Y = 136;
+static const int M2_TEXT_H = SCREEN_H - M2_TEXT_Y;  // 104 px
+static const int M2_PAD = 7;
+static const int M2_LINE_H = 18;
+static const int M2_VISIBLE_H = M2_TEXT_H - 2 * M2_PAD;  // 90 px = 5 lines
+static const float M2_SCROLL_PX_PER_SEC = 16.0f;
+
 // ---- typing animation state ------------------------------------------------
 static char wrapped[360];
 static uint16_t wrappedLen = 0;
+static uint16_t lineStart[16];
+static uint8_t lineLen[16];
+static uint8_t lineCount = 0;
 static uint16_t idx = 0;
 static int curX = marginX, curY = textTop;
 static int cursorX = marginX, cursorY = textTop;
@@ -147,20 +200,51 @@ static uint32_t nextTearAt = 0;
 static const uint32_t FACE_INTERVAL_MS = 55;
 static const uint32_t TEAR_DURATION_MS = 1800;
 
+// ---- mode 2 text viewport / scrolling state -------------------------------
+static SafeCanvasMono* textCanvas = nullptr;
+static bool canvasReady = false;
+static bool mode2Done = false;
+static int scrollOffset = 0;
+static int maxScroll = 0;
+static float scrollAccum = 0;
+static uint32_t mode2PauseUntil = 0;
+static uint32_t scrollHoldUntil = 0;
+static uint32_t lastScrollUpdate = 0;
+static bool scrollReturning = false;
+static bool scrollAtBottom = false;
+static bool canvasDirty = true;
+static bool textScrolling = false;
+static uint32_t lastGlitchFrame = 0;
+
+// ---- robot expressions / local personality events -------------------------
+enum Expr : uint8_t {
+    EX_NEUTRAL, EX_CURIOUS, EX_CONFUSED, EX_SAD,
+    EX_CRYING, EX_AMUSED, EX_EXCITED, EX_CONTEMPLATIVE
+};
+enum FaceEvent : uint8_t {
+    EV_NONE, EV_LOOK_AROUND, EV_DAYDREAM, EV_MEMORY_LAPSE,
+    EV_GLITCH, EV_SILENCE, EV_LOOK_VIEWER
+};
+static uint8_t baseExpr = EX_NEUTRAL;
+static uint8_t activeEvent = EV_NONE;
+static uint32_t eventStart = 0, eventUntil = 0, nextEventAt = 0;
+
 static void setLayout(int mode) {
+    layoutMode = mode;
     if (mode == MODE_ROBOT) {
-        fontSize = 1;
-        charW = 6;
-        charH = 8;
-        lineH = 10;
-        marginX = 8;
-        textTop = 140;
-        charsPerLine = 50;
-        maxLines = 9;
-        cursorOX = 1;
-        cursorOY = 1;
-        cursorW = 4;
-        cursorH = 6;
+        // big readable text, same size as mode 1, scrolled inside a viewport
+        fontSize = 2;
+        charW = 12;
+        charH = 16;
+        lineH = 18;
+        marginX = 14;
+        textTop = M2_TEXT_Y + M2_PAD;
+        charsPerLine = 24;
+        maxLines = 12;
+        cursorOX = 2;
+        cursorOY = 3;
+        cursorW = 8;
+        cursorH = 11;
     } else {
         fontSize = 2;
         charW = 12;
@@ -223,6 +307,20 @@ static bool wrapText(const String& src) {
         }
     }
     wrapped[wrappedLen] = '\0';
+
+    // record line spans for the canvas/scrolling renderer
+    lineCount = 0;
+    int st = 0;
+    for (int k = 0; k <= (int)wrappedLen; k++) {
+        if (k == (int)wrappedLen || wrapped[k] == '\n') {
+            if (lineCount < 16) {
+                lineStart[lineCount] = (uint16_t)st;
+                lineLen[lineCount] = (uint8_t)(k - st);
+                lineCount++;
+            }
+            st = k + 1;
+        }
+    }
     return wrappedLen > 0;
 }
 
@@ -325,6 +423,14 @@ void displayBegin(bool invert, bool colorSwap) {
     ledcAttachPin(LED_B, LED_B_CH);
     displayLedOff();
 
+    textCanvas = new SafeCanvasMono(SCREEN_W, M2_TEXT_H);
+    if (textCanvas && textCanvas->begin()) {
+        canvasReady = true;
+    } else {
+        canvasReady = false;
+        Serial.println("[display] text canvas allocation failed");
+    }
+
     gfx->fillScreen(bgColor);
     gfx->setTextSize(2);
 }
@@ -373,6 +479,13 @@ void displayDrawHeader(int mode, bool settingsActive, int settingsPage,
 
     gfx->fillTriangle(16, midY, 28, midY - 7, 28, midY + 7, backC);
     gfx->fillTriangle(80, midY, 68, midY - 7, 68, midY + 7, fwdC);
+
+    // history icon (three lines) shown on the main views, not in settings
+    if (!settingsActive) {
+        gfx->drawFastHLine(102, midY - 5, 12, HDR_ICON);
+        gfx->drawFastHLine(102, midY, 12, HDR_ICON);
+        gfx->drawFastHLine(102, midY + 5, 12, HDR_ICON);
+    }
 
     char label[20];
     if (settingsActive) {
@@ -597,6 +710,84 @@ const char* displayEditorKeyLabel(int idx) {
     return KEYS[idx];
 }
 
+void displayDrawHistory(const String& text, const String& mood,
+                        const String& timeStr, int index, int count) {
+    displayStop();
+    gfx->fillScreen(bgColor);
+    gfx->drawFastHLine(0, HEADER_H - 1, SCREEN_W, HDR_LINE);
+
+    int midY = HEADER_H / 2;
+    bool canOlder = index + 1 < count;
+    bool canNewer = index > 0;
+    gfx->fillTriangle(16, midY, 28, midY - 7, 28, midY + 7,
+                      canOlder ? HDR_ICON : HDR_LINE);
+    gfx->fillTriangle(80, midY, 68, midY - 7, 68, midY + 7,
+                      canNewer ? HDR_ICON : HDR_LINE);
+
+    char lab[24];
+    if (count > 0) snprintf(lab, sizeof(lab), "LOG %d/%d", index + 1, count);
+    else snprintf(lab, sizeof(lab), "LOG 0/0");
+    int tw = (int)strlen(lab) * 12;
+    gfx->setTextSize(2);
+    gfx->setTextColor(HDR_ICON);
+    gfx->setCursor((SCREEN_W - tw) / 2, 6);
+    gfx->print(lab);
+
+    int cx = HDR_SET_X + 24;
+    gfx->drawLine(cx - 6, midY - 6, cx + 6, midY + 6, HDR_ICON);
+    gfx->drawLine(cx - 6, midY + 6, cx + 6, midY - 6, HDR_ICON);
+    gfx->drawLine(cx - 5, midY - 6, cx + 7, midY + 6, HDR_ICON);
+    gfx->drawLine(cx - 5, midY + 6, cx + 7, midY - 6, HDR_ICON);
+
+    if (count == 0 || text.length() == 0) {
+        gfx->setTextSize(2);
+        gfx->setTextColor(HDR_ICON);
+        gfx->setCursor(14, 86);
+        gfx->print("No thoughts saved yet.");
+        gfx->setTextSize(1);
+        gfx->setTextColor(BTN_BORDER);
+        gfx->setCursor(14, 116);
+        gfx->print("Thoughts appear here as they are generated.");
+        return;
+    }
+
+    gfx->setTextSize(1);
+    gfx->setTextColor(HDR_ICON);
+    String meta = timeStr;
+    if (mood.length() > 0) {
+        meta += "  |  mood: ";
+        meta += mood;
+    }
+    gfx->setCursor(14, 34);
+    gfx->print(meta);
+
+    setLayout(MODE_CALM);
+    thoughtColor = textColorForMood(mood);
+    gfx->setTextSize(2);
+    gfx->setTextColor(thoughtColor);
+    wrapText(text);
+    int x = marginX, y = 48;
+    for (uint16_t i = 0; i < wrappedLen; i++) {
+        char c = wrapped[i];
+        if (c == '\n') {
+            x = marginX;
+            y += lineH;
+            continue;
+        }
+        if (y + charH <= SCREEN_H - 14) {
+            gfx->setCursor(x, y);
+            char b[2] = {c, '\0'};
+            gfx->print(b);
+        }
+        x += charW;
+    }
+
+    gfx->setTextSize(1);
+    gfx->setTextColor(BTN_BORDER);
+    gfx->setCursor(14, 230);
+    gfx->print("< older   newer >   X close");
+}
+
 void displayShowSetup(const String& ssid, const String& ip, bool invertOn) {
     displayStop();
     gfx->fillScreen(bgColor);
@@ -673,6 +864,49 @@ void displayStop() {
     typingFinished = false;
     faceVisible = false;
     blinkingNow = false;
+    mode2Done = false;
+    textScrolling = false;
+    canvasDirty = true;
+}
+
+// ---- expressions -----------------------------------------------------------
+static uint8_t deriveExpression(const String& mood, const String& text) {
+    String m = mood;
+    m.toLowerCase();
+    String t = text;
+    t.toLowerCase();
+    auto has = [](const String& s, const char* a, const char* b = nullptr,
+                  const char* c = nullptr) {
+        if (a && s.indexOf(a) >= 0) return true;
+        if (b && s.indexOf(b) >= 0) return true;
+        if (c && s.indexOf(c) >= 0) return true;
+        return false;
+    };
+    if (has(m, "cry", "tear", "weep") || has(t, "cry", "tear", "weep"))
+        return EX_CRYING;
+    if (has(m, "amus", "dry", "humor") || m.indexOf("smug") >= 0 ||
+        m.indexOf("play") >= 0 ||
+        has(t, "funny", "absurd", "ridiculous") || t.indexOf("joke") >= 0)
+        return EX_AMUSED;
+    if (has(m, "excit", "eager", "thrill") ||
+        has(t, "amazing", "wonderful", "hooray") || t.indexOf('!') >= 0)
+        return EX_EXCITED;
+    if (has(m, "confus", "uneas", "suspi") || m.indexOf("wary") >= 0 ||
+        m.indexOf("dark") >= 0 || has(t, "confus", "no idea", "puzzle") ||
+        t.indexOf("don't understand") >= 0)
+        return EX_CONFUSED;
+    if (has(m, "curio", "wonder") || t.indexOf('?') >= 0 ||
+        has(t, "curious", "wonder"))
+        return EX_CURIOUS;
+    if (has(m, "sad", "wist", "melan") || m.indexOf("exist") >= 0 ||
+        m.indexOf("lone") >= 0 || has(t, "alone", "gone", "dark") ||
+        t.indexOf("silence") >= 0)
+        return EX_SAD;
+    if (has(m, "calm", "observ", "quiet") || m.indexOf("content") >= 0 ||
+        has(t, "think", "remember", "memory") || t.indexOf("maybe") >= 0 ||
+        t.indexOf("perhaps") >= 0)
+        return EX_CONTEMPLATIVE;
+    return EX_NEUTRAL;
 }
 
 // ---- robot face ------------------------------------------------------------
@@ -687,49 +921,292 @@ static void initFace(uint32_t now) {
     tearActive = false;
     tearStart = 0;
     nextTearAt = now + 4500 + (esp_random() % 4500);
+    activeEvent = EV_NONE;
+    eventStart = 0;
+    eventUntil = 0;
+    nextEventAt = now + 30000 + (esp_random() % 45000);
 }
 
 static void drawFaceBase() {
-    gfx->fillRoundRect(88, 48, 144, 84, 16, FACE_BG);
-    gfx->drawRoundRect(88, 48, 144, 84, 16, faceColor);
-    gfx->fillRect(80, 80, 8, 20, FACE_EAR);
-    gfx->drawRect(80, 80, 8, 20, faceColor);
-    gfx->fillRect(232, 80, 8, 20, FACE_EAR);
-    gfx->drawRect(232, 80, 8, 20, faceColor);
+    gfx->fillRoundRect(56, 42, 208, 88, 20, FACE_BG);
+    gfx->drawRoundRect(56, 42, 208, 88, 20, faceColor);
+    gfx->fillRect(42, 76, 14, 28, FACE_EAR);
+    gfx->drawRect(42, 76, 14, 28, faceColor);
+    gfx->fillRect(264, 76, 14, 28, FACE_EAR);
+    gfx->drawRect(264, 76, 14, 28, faceColor);
 }
 
-static void drawEye(int cx, int cy, bool blink) {
-    gfx->fillRect(cx - 16, 61, 32, 36, FACE_BG);
-
-    if (blink) {
-        gfx->fillRect(cx - 11, cy - 1, 22, 3, faceColor);
-    } else {
-        gfx->fillCircle(cx, cy, 11, FACE_EYE);
-        gfx->drawCircle(cx, cy, 11, faceColor);
-        int px = cx + gazeX;
-        int py = cy + gazeY;
-        gfx->fillCircle(px, py, 5, FACE_PUPIL);
-        gfx->fillCircle(px - 2, py - 2, 1, 0xFFFF);
-    }
-
+static void drawBrow(int cx, bool isLeft, uint8_t ex) {
+    int cy = 78;
     int x0, y0, x1, y1;
-    if (cx < 160) {
-        x0 = cx - 14; y0 = cy - 13;
-        x1 = cx + 12; y1 = cy - 19;
-    } else {
-        x0 = cx - 12; y0 = cy - 19;
-        x1 = cx + 14; y1 = cy - 13;
+    switch (ex) {
+        case EX_SAD:
+        case EX_CRYING:
+            if (isLeft) { x0 = cx - 16; y0 = cy - 17; x1 = cx + 12; y1 = cy - 24; }
+            else { x0 = cx - 12; y0 = cy - 24; x1 = cx + 16; y1 = cy - 17; }
+            break;
+        case EX_CURIOUS:
+            if (isLeft) { x0 = cx - 14; y0 = cy - 26; x1 = cx + 12; y1 = cy - 26; }
+            else { x0 = cx - 12; y0 = cy - 20; x1 = cx + 14; y1 = cy - 20; }
+            break;
+        case EX_CONFUSED:
+            if (isLeft) { x0 = cx - 14; y0 = cy - 26; x1 = cx + 12; y1 = cy - 26; }
+            else { x0 = cx - 12; y0 = cy - 18; x1 = cx + 14; y1 = cy - 23; }
+            break;
+        case EX_EXCITED:
+            x0 = cx - 14; y0 = cy - 25; x1 = cx + 14; y1 = cy - 25; break;
+        case EX_AMUSED:
+            x0 = cx - 13; y0 = cy - 23; x1 = cx + 13; y1 = cy - 23; break;
+        case EX_CONTEMPLATIVE:
+        case EX_NEUTRAL:
+        default:
+            x0 = cx - 13; y0 = cy - 22; x1 = cx + 13; y1 = cy - 22; break;
     }
     gfx->drawLine(x0, y0, x1, y1, faceColor);
     gfx->drawLine(x0, y0 + 1, x1, y1 + 1, faceColor);
 }
 
+static void drawOneEye(int cx, bool isLeft, uint8_t ex, bool blink,
+                       bool forceClosed, int8_t gx, int8_t gy) {
+    int cy = 78;
+    gfx->fillRect(cx - 20, 50, 40, 46, FACE_BG);
+
+    if (forceClosed) {
+        gfx->fillRect(cx - 11, cy - 1, 22, 3, faceColor);
+        drawBrow(cx, isLeft, ex);
+        return;
+    }
+
+    if (ex == EX_CRYING) {
+        // eyes squeezed shut > <
+        if (isLeft) {
+            gfx->drawLine(cx - 10, cy - 8, cx + 8, cy, faceColor);
+            gfx->drawLine(cx - 10, cy - 7, cx + 8, cy + 1, faceColor);
+            gfx->drawLine(cx - 10, cy + 8, cx + 8, cy, faceColor);
+            gfx->drawLine(cx - 10, cy + 9, cx + 8, cy + 1, faceColor);
+        } else {
+            gfx->drawLine(cx + 10, cy - 8, cx - 8, cy, faceColor);
+            gfx->drawLine(cx + 10, cy - 7, cx - 8, cy + 1, faceColor);
+            gfx->drawLine(cx + 10, cy + 8, cx - 8, cy, faceColor);
+            gfx->drawLine(cx + 10, cy + 9, cx - 8, cy + 1, faceColor);
+        }
+        drawBrow(cx, isLeft, ex);
+        return;
+    }
+
+    if (ex == EX_AMUSED) {
+        // happy closed arcs ^ ^
+        gfx->drawLine(cx - 11, cy + 3, cx - 5, cy - 4, faceColor);
+        gfx->drawLine(cx - 11, cy + 4, cx - 5, cy - 3, faceColor);
+        gfx->drawLine(cx - 5, cy - 4, cx + 5, cy - 4, faceColor);
+        gfx->drawLine(cx - 5, cy - 3, cx + 5, cy - 3, faceColor);
+        gfx->drawLine(cx + 5, cy - 4, cx + 11, cy + 3, faceColor);
+        gfx->drawLine(cx + 5, cy - 3, cx + 11, cy + 4, faceColor);
+        drawBrow(cx, isLeft, ex);
+        return;
+    }
+
+    if (blink) {
+        gfx->fillRect(cx - 11, cy - 1, 22, 3, faceColor);
+        drawBrow(cx, isLeft, ex);
+        return;
+    }
+
+    int r = (ex == EX_EXCITED) ? 16
+          : ((ex == EX_CONFUSED && !isLeft) ? 12 : 15);
+    int pr = (ex == EX_EXCITED) ? 8 : ((ex == EX_CONFUSED) ? (isLeft ? 7 : 5) : 7);
+    gfx->fillCircle(cx, cy, r, FACE_EYE);
+    gfx->drawCircle(cx, cy, r, faceColor);
+
+    int px = cx + gx + (ex == EX_CONFUSED ? (isLeft ? -2 : 2) : 0);
+    int py = cy + gy + (ex == EX_CONFUSED ? (isLeft ? -2 : 2) : 0);
+    int maxOff = r - pr - 1;
+    if (maxOff < 0) maxOff = 0;
+    int dx = px - cx;
+    if (dx > maxOff) dx = maxOff;
+    if (dx < -maxOff) dx = -maxOff;
+    int dy = py - cy;
+    if (dy > maxOff) dy = maxOff;
+    if (dy < -maxOff) dy = -maxOff;
+    gfx->fillCircle(cx + dx, cy + dy, pr, FACE_PUPIL);
+    gfx->fillCircle(cx + dx - 2, cy + dy - 2, (ex == EX_EXCITED) ? 2 : 1, 0xFFFF);
+
+    if (ex == EX_CONTEMPLATIVE) {
+        // half-lidded sleepy/thoughtful eye
+        gfx->fillRect(cx - r - 2, cy - r - 2, 2 * r + 4, 13, FACE_BG);
+        gfx->fillRect(cx - 14, cy - 4, 28, 2, faceColor);
+    }
+    drawBrow(cx, isLeft, ex);
+}
+
+static void drawMouth(uint8_t ex, bool talking, uint32_t now) {
+    int cx = 160;
+    gfx->fillRect(124, 96, 72, 32, FACE_BG);
+    if (talking) {
+        int h = 8 + (int)(fabsf(sinf((float)now * 0.016f)) * 12.0f);
+        int w = 44 + (int)(sinf((float)now * 0.011f) * 5.0f);
+        int mx = cx - w / 2;
+        int my = 110 - h / 2;
+        gfx->fillRoundRect(mx, my, w, h, h / 2, FACE_MOUTH);
+        gfx->drawRoundRect(mx, my, w, h, h / 2, faceColor);
+        if (h > 12) gfx->fillRect(mx + 5, my + 2, w - 10, 2, FACE_TEETH);
+        return;
+    }
+    switch (ex) {
+        case EX_CURIOUS:
+            gfx->fillCircle(cx, 110, 7, FACE_MOUTH);
+            gfx->drawCircle(cx, 110, 7, faceColor);
+            break;
+        case EX_CONFUSED:
+            for (int x = -20; x < 20; x += 4) {
+                int nx = x + 4;
+                int y1 = 110 + (int)(sinf((float)x * 0.35f) * 4.0f);
+                int y2 = 110 + (int)(sinf((float)nx * 0.35f) * 4.0f);
+                gfx->drawLine(cx + x, y1, cx + nx, y2, faceColor);
+                gfx->drawLine(cx + x, y1 + 1, cx + nx, y2 + 1, faceColor);
+            }
+            break;
+        case EX_SAD:
+            for (int dx = -18; dx < 18; dx += 3) {
+                int ndx = dx + 3;
+                int y1 = 109 + (dx * dx) / 45;
+                int y2 = 109 + (ndx * ndx) / 45;
+                gfx->drawLine(cx + dx, y1, cx + ndx, y2, faceColor);
+                gfx->drawLine(cx + dx, y1 + 1, cx + ndx, y2 + 1, faceColor);
+            }
+            break;
+        case EX_CRYING: {
+            int h = 20 + (int)(sinf((float)now * 0.012f) * 3.0f);
+            gfx->fillRoundRect(cx - 23, 111 - h / 2, 46, h, h / 2, FACE_MOUTH);
+            gfx->drawRoundRect(cx - 23, 111 - h / 2, 46, h, h / 2, faceColor);
+            break;
+        }
+        case EX_AMUSED:
+            for (int dx = -18; dx < 18; dx += 3) {
+                int ndx = dx + 3;
+                int y1 = 114 - (dx * dx) / 50;
+                int y2 = 114 - (ndx * ndx) / 50;
+                gfx->drawLine(cx + dx, y1, cx + ndx, y2, faceColor);
+                gfx->drawLine(cx + dx, y1 + 1, cx + ndx, y2 + 1, faceColor);
+            }
+            break;
+        case EX_EXCITED: {
+            int w = 54, h = 24;
+            gfx->fillRoundRect(cx - w / 2, 111 - h / 2, w, h, 12, FACE_MOUTH);
+            gfx->drawRoundRect(cx - w / 2, 111 - h / 2, w, h, 12, faceColor);
+            gfx->fillRect(cx - w / 2 + 6, 111 - h / 2 + 2, w - 12, 2, FACE_TEETH);
+            break;
+        }
+        case EX_CONTEMPLATIVE:
+            gfx->fillRect(cx - 10, 111, 20, 2, faceColor);
+            break;
+        case EX_NEUTRAL:
+        default:
+            gfx->fillRect(cx - 12, 111, 24, 2, faceColor);
+            break;
+    }
+}
+
+static void updateFaceEvent(uint32_t now, bool talking) {
+    if (activeEvent != EV_NONE) {
+        if (now >= eventUntil) {
+            bool wasGlitch = (activeEvent == EV_GLITCH);
+            activeEvent = EV_NONE;
+            nextEventAt = now + 30000 + (esp_random() % 45000);
+            if (wasGlitch) canvasDirty = true;
+        }
+        return;
+    }
+    if (now < nextEventAt) return;
+    uint32_t r = esp_random() % 100;
+    uint8_t ev;
+    if (r < 22) ev = EV_LOOK_AROUND;
+    else if (r < 42) ev = EV_DAYDREAM;
+    else if (r < 56) ev = EV_MEMORY_LAPSE;
+    else if (r < 66) ev = EV_GLITCH;
+    else if (r < 80) ev = EV_SILENCE;
+    else ev = EV_LOOK_VIEWER;
+    if (talking && (ev == EV_SILENCE || ev == EV_GLITCH)) ev = EV_LOOK_AROUND;
+    activeEvent = ev;
+    eventStart = now;
+    uint32_t dur;
+    switch (ev) {
+        case EV_LOOK_AROUND: dur = 2600; break;
+        case EV_DAYDREAM: dur = 4200; break;
+        case EV_MEMORY_LAPSE: dur = 1800; break;
+        case EV_GLITCH: dur = 340; break;
+        case EV_SILENCE: dur = 2600; break;
+        default: dur = 3400; break;
+    }
+    eventUntil = now + dur;
+}
+
 static void drawFaceFrame(uint32_t now, bool talking) {
-    gfx->fillRect(151, 29, 18, 18, bgColor);
-    gfx->fillRect(159, 39, 2, 9, FACE_EAR);
-    bool pulse = ((now / 650) % 2) == 0;
-    uint16_t bulb = talking ? faceColor : (pulse ? faceColor : FACE_EAR);
-    gfx->fillCircle(160, 34, 4, bulb);
+    updateFaceEvent(now, talking);
+
+    gfx->fillRect(149, 28, 22, 14, bgColor);
+    gfx->fillRect(159, 37, 2, 5, FACE_EAR);
+
+    uint8_t ex = baseExpr;
+    bool forceClosed = false;
+    int8_t gx = gazeX, gy = gazeY;
+    bool gazeOverride = false;
+
+    switch (activeEvent) {
+        case EV_LOOK_AROUND: {
+            static const int8_t SCAN[8] = {-5, -5, -2, 3, 5, 5, 2, -3};
+            ex = EX_CURIOUS;
+            gx = SCAN[(now / 350) % 8];
+            gy = 0;
+            gazeOverride = true;
+            break;
+        }
+        case EV_DAYDREAM:
+            ex = EX_CONTEMPLATIVE;
+            gx = 3; gy = -2;
+            gazeOverride = true;
+            break;
+        case EV_MEMORY_LAPSE:
+            ex = EX_CONFUSED;
+            gx = (int8_t)(((now / 220) % 5) - 2);
+            gy = (int8_t)(((now / 310) % 3) - 1);
+            gazeOverride = true;
+            break;
+        case EV_SILENCE:
+            ex = EX_NEUTRAL;
+            forceClosed = true;
+            gx = 0; gy = 2;
+            gazeOverride = true;
+            break;
+        case EV_LOOK_VIEWER:
+            ex = EX_NEUTRAL;
+            gx = 0; gy = 0;
+            gazeOverride = true;
+            break;
+        default:
+            break;
+    }
+
+    // eyes occasionally follow the scrolling text in the lower viewport
+    if (!gazeOverride && activeEvent == EV_NONE && textScrolling) {
+        gy = 4;
+        gx = (int8_t)(sinf((float)now * 0.0012f) * 4.0f);
+        gazeOverride = true;
+    }
+    if (!gazeOverride) {
+        if (now >= nextGazeAt) {
+            if (talking) {
+                gazeX = (int8_t)((int)(esp_random() % 7) - 3);
+                gazeY = 2;
+            } else {
+                gazeX = (int8_t)((int)(esp_random() % 9) - 4);
+                gazeY = (int8_t)((int)(esp_random() % 5) - 2);
+            }
+            nextGazeAt = now + 1500 + (esp_random() % 2500);
+        }
+        gx = gazeX;
+        gy = gazeY;
+    }
 
     if (now >= nextBlinkAt) {
         blinkUntil = now + 150;
@@ -737,57 +1214,268 @@ static void drawFaceFrame(uint32_t now, bool talking) {
     }
     bool blink = now < blinkUntil;
 
-    if (now >= nextGazeAt) {
-        if (talking) {
-            gazeX = (int8_t)((int)(esp_random() % 7) - 3);
-            gazeY = 2;
-        } else {
-            gazeX = (int8_t)((int)(esp_random() % 9) - 4);
-            gazeY = (int8_t)((int)(esp_random() % 5) - 2);
+    uint16_t bulb;
+    if (talking) bulb = faceColor;
+    else if (activeEvent == EV_GLITCH) bulb = ((now / 40) % 2) ? faceColor : FACE_EAR;
+    else if (activeEvent == EV_SILENCE || activeEvent == EV_DAYDREAM) bulb = FACE_EAR;
+    else bulb = (((now / 650) % 2) == 0) ? faceColor : FACE_EAR;
+    gfx->fillCircle(160, 33, 5, bulb);
+
+    drawOneEye(116, true, ex, blink, forceClosed, gx, gy);
+    drawOneEye(204, false, ex, blink, forceClosed, gx, gy);
+    drawMouth(ex, talking, now);
+
+    // cheeks / tears (kept clear each frame, then redrawn as needed)
+    gfx->fillRect(90, 96, 24, 32, FACE_BG);
+    gfx->fillRect(206, 96, 20, 32, FACE_BG);
+    if (ex == EX_CRYING) {
+        for (int side = 0; side < 2; side++) {
+            int tx = (side == 0) ? 101 : 219;
+            int phase = (int)((now / 90 + (side ? 35 : 0)) % 28);
+            int y1 = 98 + phase;
+            int y2 = 98 + ((phase + 14) % 28);
+            gfx->fillCircle(tx, y1, 2, TEAR_COLOR);
+            gfx->fillRect(tx - 1, y1 - 5, 2, 4, TEAR_COLOR);
+            gfx->fillCircle(tx, y2, 2, TEAR_COLOR);
+            gfx->fillRect(tx - 1, y2 - 5, 2, 4, TEAR_COLOR);
         }
-        nextGazeAt = now + 1500 + (esp_random() % 2500);
-    }
-
-    drawEye(132, 82, blink);
-    drawEye(188, 82, blink);
-
-    gfx->fillRect(124, 96, 72, 32, FACE_BG);
-    if (talking) {
-        int h = 8 + (int)(fabsf(sinf((float)now * 0.016f)) * 12.0f);
-        int w = 40 + (int)(sinf((float)now * 0.011f) * 4.0f);
-        int mx = 160 - w / 2;
-        int my = 111 - h / 2;
-        gfx->fillRoundRect(mx, my, w, h, h / 2, FACE_MOUTH);
-        gfx->drawRoundRect(mx, my, w, h, h / 2, faceColor);
-        if (h > 12) {
-            gfx->fillRect(mx + 4, my + 2, w - 8, 2, FACE_TEETH);
+    } else if (ex == EX_SAD) {
+        if (!tearActive && now >= nextTearAt) {
+            tearActive = true;
+            tearStart = now;
+        }
+        if (tearActive) {
+            if (now - tearStart >= TEAR_DURATION_MS) {
+                tearActive = false;
+                nextTearAt = now + 5500 + (esp_random() % 5000);
+            } else {
+                float p = (float)(now - tearStart) / (float)TEAR_DURATION_MS;
+                int ty = 98 + (int)(p * 27.0f);
+                gfx->fillCircle(101, ty, 2, TEAR_COLOR);
+                gfx->fillRect(100, ty - 4, 2, 4, TEAR_COLOR);
+            }
         }
     } else {
-        for (int dx = -18; dx < 18; dx += 3) {
-            int ndx = dx + 3;
-            int y1 = 108 + (dx * dx) / 45;
-            int y2 = 108 + (ndx * ndx) / 45;
-            gfx->drawLine(160 + dx, y1, 160 + ndx, y2, faceColor);
-            gfx->drawLine(160 + dx, y1 + 1, 160 + ndx, y2 + 1, faceColor);
+        tearActive = false;
+    }
+}
+
+// ---- mode 2 text canvas / smooth scrolling ---------------------------------
+static void drawGlitchBars(uint32_t now) {
+    (void)now;
+    for (int i = 0; i < 5; i++) {
+        int y = M2_TEXT_Y + (int)(esp_random() % M2_TEXT_H);
+        int h = 1 + (int)(esp_random() % 4);
+        int x = (int)(esp_random() % 90);
+        int w = SCREEN_W - x - (int)(esp_random() % 60);
+        if (w < 4) w = 4;
+        uint16_t c;
+        switch (esp_random() % 4) {
+            case 0: c = thoughtColor; break;
+            case 1: c = HDR_ICON; break;
+            case 2: c = bgColor; break;
+            default: c = HDR_ACTIVE; break;
+        }
+        gfx->fillRect(x, y, w, h, c);
+    }
+}
+
+static void drawMode2TextToCanvas(uint16_t visChars) {
+    if (!canvasReady || !textCanvas) return;
+    uint8_t* fb = textCanvas->getFramebuffer();
+    memset(fb, 0, (size_t)M2_TEXT_H * ((SCREEN_W + 7) / 8));
+    textCanvas->setTextSize(2);
+    textCanvas->setTextColor(0xFFFF);
+    for (uint8_t ln = 0; ln < lineCount; ln++) {
+        int y = M2_PAD + (int)ln * M2_LINE_H - scrollOffset;
+        if (y + charH <= 0 || y >= M2_TEXT_H) continue;
+        for (uint8_t k = 0; k < lineLen[ln]; k++) {
+            uint16_t wi = (uint16_t)lineStart[ln] + k;
+            if (wi >= visChars) break;
+            char c = wrapped[wi];
+            if (c == '\n' || c == '\r') continue;
+            textCanvas->setCursor(marginX + (int)k * charW, y);
+            char b[2] = {c, '\0'};
+            textCanvas->print(b);
+        }
+    }
+}
+
+static void blitMode2Text(uint16_t visChars) {
+    if (!canvasReady || !textCanvas) return;
+    drawMode2TextToCanvas(visChars);
+    gfx->blitMono(0, M2_TEXT_Y, textCanvas->getFramebuffer(), SCREEN_W,
+                  M2_TEXT_H, thoughtColor, bgColor);
+}
+
+static int computeMaxScroll() {
+    int contentH = (int)lineCount * M2_LINE_H;
+    int ms = contentH - M2_VISIBLE_H;
+    return ms > 0 ? ms : 0;
+}
+
+static int lineForIndex(uint16_t pos) {
+    if (lineCount == 0) return 0;
+    for (uint8_t ln = 0; ln < lineCount; ln++) {
+        uint16_t e = (uint16_t)lineStart[ln] + lineLen[ln];
+        if (pos <= e) return ln;
+    }
+    return lineCount - 1;
+}
+
+static int targetScrollForLine(int ln) {
+    int target = M2_PAD + ln * M2_LINE_H + charH - (M2_TEXT_H - M2_PAD);
+    if (target < 0) target = 0;
+    if (target > maxScroll) target = maxScroll;
+    return target;
+}
+
+static bool mode2CursorPos(uint16_t pos, int& x, int& y) {
+    if (lineCount == 0) {
+        x = marginX;
+        y = M2_TEXT_Y + M2_PAD;
+        return true;
+    }
+    int ln = lineForIndex(pos);
+    int col = (int)pos - (int)lineStart[ln];
+    if (col < 0) col = 0;
+    if (col > lineLen[ln]) col = lineLen[ln];
+    x = marginX + col * charW;
+    y = M2_TEXT_Y + M2_PAD + ln * M2_LINE_H - scrollOffset;
+    return (x <= SCREEN_W - charW && y >= M2_TEXT_Y &&
+            y + charH <= M2_TEXT_Y + M2_TEXT_H);
+}
+
+static void drawMode2Cursor(uint16_t pos) {
+    int x, y;
+    if (!mode2CursorPos(pos, x, y)) {
+        hideCursor();
+        return;
+    }
+    hideCursor();
+    cursorX = x;
+    cursorY = y;
+    showCursor();
+}
+
+static void updateMode2(uint32_t now) {
+    if (typingActive) {
+        if (now < thinkUntil) {
+            int x, y;
+            if (mode2CursorPos(0, x, y)) {
+                cursorX = x;
+                cursorY = y;
+                bool phase = ((now / 400) % 2) == 0;
+                if (phase) showCursor();
+                else hideCursor();
+            }
+            return;
+        }
+        if (now >= nextRevealAt && idx < wrappedLen) {
+            char c = wrapped[idx];
+            idx++;
+            nextRevealAt = now + (c == '\n' ? 80 : revealDelay(c));
+            canvasDirty = true;
+        }
+        int ln = lineForIndex(idx);
+        int target = targetScrollForLine(ln);
+        if (scrollOffset < target) {
+            scrollOffset++;
+            canvasDirty = true;
+        } else if (scrollOffset > target) {
+            scrollOffset--;
+            canvasDirty = true;
+        }
+        if (canvasDirty) {
+            hideCursor();
+            blitMode2Text(idx);
+            canvasDirty = false;
+            drawMode2Cursor(idx);
+        }
+        if (idx >= wrappedLen) {
+            typingActive = false;
+            typingFinished = true;
+            finishedAt = now;
+            mode2Done = true;
+            mode2PauseUntil = now + 1200;
+            scrollReturning = (scrollOffset > 0);
+            scrollAtBottom = false;
+            scrollHoldUntil = now + 600;
+            lastScrollUpdate = now;
+            scrollAccum = 0;
+            hideCursor();
+        }
+        return;
+    }
+
+    bool needBlit = false;
+    if (mode2Done) {
+        if (now >= mode2PauseUntil) {
+            if (maxScroll <= 0) {
+                textScrolling = false;
+            } else if (scrollReturning) {
+                textScrolling = false;
+                if (scrollOffset > 0) {
+                    scrollOffset -= 3;
+                    if (scrollOffset < 0) scrollOffset = 0;
+                    needBlit = true;
+                }
+                if (scrollOffset == 0) {
+                    scrollReturning = false;
+                    scrollAtBottom = false;
+                    scrollHoldUntil = now + 650;
+                    lastScrollUpdate = now;
+                    scrollAccum = 0;
+                }
+            } else if (scrollAtBottom) {
+                textScrolling = false;
+                if (now >= scrollHoldUntil) {
+                    scrollReturning = true;
+                    scrollOffset = maxScroll;
+                }
+            } else if (now < scrollHoldUntil) {
+                lastScrollUpdate = now;
+                textScrolling = false;
+            } else {
+                textScrolling = true;
+                uint32_t dt = now - lastScrollUpdate;
+                lastScrollUpdate = now;
+                if (dt > 250) dt = 250;
+                scrollAccum += (float)dt * M2_SCROLL_PX_PER_SEC / 1000.0f;
+                int steps = (int)scrollAccum;
+                if (steps > 0) {
+                    scrollAccum -= steps;
+                    scrollOffset += steps;
+                    if (scrollOffset >= maxScroll) {
+                        scrollOffset = maxScroll;
+                        scrollAtBottom = true;
+                        scrollHoldUntil = now + 2500;
+                        textScrolling = false;
+                    }
+                    needBlit = true;
+                }
+            }
+        } else {
+            lastScrollUpdate = now;
+            scrollAccum = 0;
+            textScrolling = false;
         }
     }
 
-    gfx->fillRect(114, 96, 20, 32, FACE_BG);
-    if (!tearActive && now >= nextTearAt) {
-        tearActive = true;
-        tearStart = now;
-    }
-    if (tearActive) {
-        if (now - tearStart >= TEAR_DURATION_MS) {
-            tearActive = false;
-            nextTearAt = now + 5500 + (esp_random() % 5000);
-        } else {
-            float p = (float)(now - tearStart) / (float)TEAR_DURATION_MS;
-            int ty = 98 + (int)(p * 27.0f);
-            gfx->fillCircle(123, ty, 2, TEAR_COLOR);
-            gfx->fillRect(122, ty - 4, 2, 4, TEAR_COLOR);
+    bool glitch = (activeEvent == EV_GLITCH);
+    if (glitch) {
+        if (lastGlitchFrame == 0 || now - lastGlitchFrame >= 45) {
+            lastGlitchFrame = now;
+            needBlit = true;
         }
     }
+    if (needBlit || canvasDirty) {
+        hideCursor();
+        blitMode2Text(idx);
+        canvasDirty = false;
+        if (glitch) drawGlitchBars(now);
+    }
+    if (!glitch) lastGlitchFrame = 0;
 }
 
 // ---- thought rendering -----------------------------------------------------
@@ -796,30 +1484,61 @@ void displayStartTyping(const String& text, const String& mood, uint32_t now,
     displayStop();
     setLayout(mode);
     thoughtColor = textColorForMood(mood);
+    baseExpr = deriveExpression(mood, text);
 
     gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
+
+    uint32_t thinkPause = 900 + (esp_random() % 900);
+    thinkUntil = now + thinkPause;
+    nextRevealAt = thinkUntil;
+    finishedAt = 0;
+    idx = 0;
+    canvasDirty = true;
 
     if (mode == MODE_ROBOT) {
         faceColor = thoughtColor;
         initFace(now);
         drawFaceBase();
         drawFaceFrame(now, false);
+        wrapText(text);
+        maxScroll = computeMaxScroll();
+        scrollOffset = 0;
+        scrollAccum = 0;
+        mode2Done = false;
+        mode2PauseUntil = 0;
+        scrollReturning = false;
+        scrollAtBottom = false;
+        scrollHoldUntil = 0;
+        textScrolling = false;
+        lastScrollUpdate = now;
+        lastGlitchFrame = 0;
+        typingActive = wrappedLen > 0;
+        if (!typingActive) {
+            typingFinished = true;
+            mode2Done = true;
+            finishedAt = now;
+            mode2PauseUntil = now + 1200;
+            scrollHoldUntil = now + 600;
+            idx = wrappedLen;
+        }
+        hideCursor();
+        blitMode2Text(idx);
+        canvasDirty = false;
+        if (wrappedLen > 0) {
+            cursorShown = false;
+            drawMode2Cursor(0);
+            blinkingNow = true;
+        }
+        return;
     }
 
     gfx->setTextSize(fontSize);
     gfx->setTextColor(thoughtColor);
-
     wrapText(text);
-    idx = 0;
     curX = marginX;
     curY = textTop;
     cursorX = marginX;
     cursorY = textTop;
-
-    uint32_t thinkPause = 900 + (esp_random() % 900);
-    thinkUntil = now + thinkPause;
-    nextRevealAt = thinkUntil;
-    finishedAt = 0;
     typingActive = wrappedLen > 0;
     if (!typingActive) {
         typingFinished = true;
@@ -834,7 +1553,7 @@ void displayShowStatic(const String& text, const String& mood, int mode) {
     displayStop();
     setLayout(mode);
     thoughtColor = textColorForMood(mood);
-
+    baseExpr = deriveExpression(mood, text);
     gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
 
     uint32_t now = millis();
@@ -843,6 +1562,25 @@ void displayShowStatic(const String& text, const String& mood, int mode) {
         initFace(now);
         drawFaceBase();
         drawFaceFrame(now, false);
+        wrapText(text);
+        idx = wrappedLen;
+        maxScroll = computeMaxScroll();
+        scrollOffset = 0;
+        scrollAccum = 0;
+        typingActive = false;
+        typingFinished = false;
+        mode2Done = true;
+        mode2PauseUntil = now + 1200;
+        scrollReturning = false;
+        scrollAtBottom = false;
+        scrollHoldUntil = now + 1200;
+        textScrolling = false;
+        lastScrollUpdate = now;
+        lastGlitchFrame = 0;
+        hideCursor();
+        blitMode2Text(idx);
+        canvasDirty = false;
+        return;
     }
 
     gfx->setTextSize(fontSize);
@@ -870,6 +1608,11 @@ void displayUpdate(uint32_t now) {
         bool talking = typingActive && now >= thinkUntil;
         drawFaceFrame(now, talking);
         nextFaceFrame = now + FACE_INTERVAL_MS;
+    }
+
+    if (layoutMode == MODE_ROBOT && faceVisible) {
+        updateMode2(now);
+        return;
     }
 
     if (typingActive) {

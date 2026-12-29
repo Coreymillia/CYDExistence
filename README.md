@@ -79,6 +79,10 @@ The top bar is always present during normal operation:
 
 - **◀ back** / **▶ forward** arrows cycle the display mode (persisted in NVS).
   Back also closes the settings screen.
+- **History icon** (three lines) opens the saved message log (last 16
+  thoughts, stored in internal flash — no SD card needed). Inside the log:
+  ◀ older, ▶ newer, X closes; each entry shows its local time, mood and full
+  thought.
 - Centre shows **MODE 1**, **MODE 2**, or **SET 1/3**…**SET 3/3**.
 - **Request counter** right of centre shows `used/budget` for the current UTC
   day (turns amber at 80%, red at 100%); demo mode shows `DEMO`.
@@ -88,14 +92,28 @@ The top bar is always present during normal operation:
 Large word-wrapped text (24×10 grid), blinking cursor, character-by-character
 reveal with punctuation pauses. The same quiet text view as the first version.
 
-### Mode 2 — Sad little robot
-An animated robot face above a smaller caption text (font size 1, 50×9 grid).
-The robot has sad raised eyebrows, eyes that blink and look around, an antenna
-bulb that pulses, and a mouth that opens/closes in sync while the thought is
-typing and settles into a small frown when it finishes. An occasional tear
-slides down its cheek. The face only redraws its small eye/mouth/tear regions
-each frame (~18 fps) instead of clearing the screen, so animation stays smooth
-on the classic CYD's SPI panel. The caption types out below it as usual.
+### Mode 2 — Animated robot + scrolling thought
+A large robot face fills the upper part of the screen (208×88 head in the
+upper ~1/3, antenna, ears), and the lower viewport uses the **same large
+readable font as Mode 1** (24 chars × 5 visible lines).
+
+- The thought types out in the viewport; the viewport smoothly follows new
+  lines while typing.
+- After typing, short messages stay still. Longer messages pause briefly, scroll
+  smoothly back to the top, then scroll vertically at ~16 px/s, hold at the
+  bottom, and loop until the next message arrives.
+- Rendering uses a 1-bit 320×104 canvas in RAM (4 KB) blitted row-by-row in
+  RGB565, so scrolling updates only when the text moves (~16 fps) and doesn't
+  use a full 65 KB framebuffer.
+- The robot's mouth animates while it talks; eyes blink, look around, and
+  occasionally follow the scrolling text.
+- **Expressions** are derived from the thought's mood/text: neutral, curious,
+  confused, sad, crying (streaming tears), amused, excited, contemplative.
+- **Rare local events** (no API calls, visual only): looking around, daydreaming,
+  memory lapse, brief screen glitch in the text viewport, a moment of silence
+  (eyes closed, antenna dim), and looking directly at the viewer. Normal
+  blinking runs continuously. Events are skipped if they would interrupt
+  talking, and never touch scheduling or the request quota.
 
 Switching modes while a thought is on screen immediately re-renders that
 thought in the new mode; the next scheduled thought follows the same rhythm.
@@ -173,11 +191,17 @@ quota; they are fetched at most every 30 minutes (retry 5 min after failure).
 
 Each request carries a compact persistent memory (NVS):
 
-- birth timestamp, boot count, last-thought timestamp, total thoughts
+- birth timestamp, boot count (session number), last-thought timestamp,
+  **total thoughts generated**
 - last 5 thoughts (newest first)
-- current mood and up to 3 open "wonders"
+- current mood and up to 3 recurring subjects / open "wonders"
 - UTC day + request count
 - pending screen touches since the last thought
+
+Separately, the last **16** generated messages are kept in NVS (ring buffer,
+oldest overwritten) for the on-device history viewer — so if you were away you
+can still read what it said through the day. Sleep-screensaver canned lines are
+not saved in the log.
 
 The prompt includes the **full local date/time with year** and the **UTC
 time**. If GPS coordinates are set, it also gets its position on the outside
@@ -240,6 +264,7 @@ best-effort and still shown.
 | `demo` | toggle offline mock mode and save |
 | `portal` | open the setup portal immediately |
 | `resetmem` | clear the persistent character memory |
+| `clearhist` | clear the saved message history |
 | `reboot` | restart |
 
 ## Design notes (from examining the other projects)
@@ -279,3 +304,4 @@ best-effort and still shown.
 - `src/touch_sense.cpp` — XPT2046 polling, coordinates, tap/long-hold detect
 - `src/portal.cpp` — setup AP, WiFi scan, web form, save/skip/close
 - `src/weather.cpp` — NWS active weather alerts HTTPS client (free, no key)
+- `src/history.cpp` — persistent 16-message history ring in NVS

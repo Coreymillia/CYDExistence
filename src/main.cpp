@@ -9,6 +9,7 @@
 #include "touch_sense.h"
 #include "portal.h"
 #include "weather.h"
+#include "history.h"
 
 static Settings settings;
 static Memory mem;
@@ -39,6 +40,8 @@ static bool editorOpen = false;
 static int editorMode = -1;  // 0 = latitude, 1 = longitude
 static String editorValue;
 static int sleepCannedIndex = 0;
+static bool historyOpen = false;
+static int historyIndex = 0;
 static String lastThoughtText;
 static String lastThoughtMood = "calm";
 static bool haveThought = false;
@@ -64,8 +67,61 @@ static void refreshHeader() {
                       settings.dailyBudget, settings.demoMode);
 }
 
+static String formatHistoryTime(uint32_t ep) {
+    if (ep == 0) return "time unknown";
+    static const char* MONTHS[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                   "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    time_t t = (time_t)ep;
+    struct tm* lt = localtime(&t);
+    if (!lt) return "time unknown";
+    int h12 = lt->tm_hour % 12;
+    if (h12 == 0) h12 = 12;
+    const char* ap = lt->tm_hour < 12 ? "AM" : "PM";
+    char buf[48];
+    time_t now = time(nullptr);
+    bool sameDay = false;
+    bool sameYear = false;
+    if (now > 1700000000) {
+        struct tm* nlt = localtime(&now);
+        if (nlt) {
+            sameDay = (nlt->tm_year == lt->tm_year &&
+                       nlt->tm_yday == lt->tm_yday);
+            sameYear = (nlt->tm_year == lt->tm_year);
+        }
+    }
+    if (sameDay) {
+        snprintf(buf, sizeof(buf), "Today, %d:%02d %s", h12, lt->tm_min, ap);
+    } else if (sameYear) {
+        snprintf(buf, sizeof(buf), "%s %d, %d:%02d %s", MONTHS[lt->tm_mon % 12],
+                 lt->tm_mday, h12, lt->tm_min, ap);
+    } else {
+        snprintf(buf, sizeof(buf), "%s %d %d, %d:%02d %s",
+                 MONTHS[lt->tm_mon % 12], lt->tm_mday, lt->tm_year + 1900, h12,
+                 lt->tm_min, ap);
+    }
+    return String(buf);
+}
+
+static void renderHistory() {
+    int count = historyCount();
+    if (count <= 0) {
+        historyIndex = 0;
+        displayDrawHistory("", "", "", 0, 0);
+        return;
+    }
+    if (historyIndex >= count) historyIndex = count - 1;
+    if (historyIndex < 0) historyIndex = 0;
+    const HistoryEntry* e = historyGet(historyIndex);
+    if (!e) {
+        displayDrawHistory("", "", "", 0, 0);
+        return;
+    }
+    displayDrawHistory(String(e->text), String(e->mood),
+                       formatHistoryTime(e->epoch), historyIndex, count);
+}
+
 static void renderMain() {
-    if (editorOpen) return;
+    if (editorOpen || historyOpen) return;
     if (settingsOpen) {
         refreshHeader();
         displayDrawSettingsPage(settingsPage, settings.invertDisplay,
@@ -178,6 +234,22 @@ static bool handleEditorTap(int x, int y) {
 
 static bool handleUiTap(int x, int y) {
     if (editorOpen) return handleEditorTap(x, y);
+    if (historyOpen) {
+        if (y >= 0 && y < HEADER_H) {
+            int count = historyCount();
+            if (x >= 0 && x < HDR_BACK_W) {
+                if (historyIndex + 1 < count) historyIndex++;
+                renderHistory();
+            } else if (x >= HDR_BACK_W && x < HDR_BACK_W + HDR_FWD_W) {
+                if (historyIndex > 0) historyIndex--;
+                renderHistory();
+            } else if (x >= HDR_SET_X) {
+                historyOpen = false;
+                renderMain();
+            }
+        }
+        return true;
+    }
 
     if (y >= 0 && y < HEADER_H) {
         if (x >= 0 && x < HDR_BACK_W) {
@@ -190,6 +262,11 @@ static bool handleUiTap(int x, int y) {
             }
         } else if (x >= HDR_BACK_W && x < HDR_BACK_W + HDR_FWD_W) {
             if (!settingsOpen) changeMode(+1);
+        } else if (!settingsOpen && x >= 96 && x < 124) {
+            displayStop();
+            historyOpen = true;
+            historyIndex = 0;
+            renderHistory();
         } else if (x >= HDR_SET_X) {
             if (settingsOpen) {
                 settingsOpen = false;
@@ -435,7 +512,8 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
         lastThoughtText = r.thought;
         lastThoughtMood = r.mood;
         haveThought = true;
-        if (!settingsOpen) {
+        historyAdd(r.thought, r.mood, t > 0 ? (uint32_t)t : 0);
+        if (!settingsOpen && !historyOpen) {
             displayStartTyping(r.thought, r.mood, nowMs, currentMode);
         }
         displayMoodLed(r.mood);
@@ -521,9 +599,9 @@ static void printStatus(uint32_t nowMs) {
                   settings.latitude.length() ? settings.latitude.c_str() : "-",
                   settings.longitude.length() ? settings.longitude.c_str() : "-",
                   weatherValid ? (weatherLine.length() ? weatherLine.c_str() : "(none)") : "(not fetched)");
-    Serial.printf("Mood: %s  pending touches: %u  last thoughts: %u\n",
+    Serial.printf("Mood: %s  pending touches: %u  last thoughts: %u  history: %d\n",
                   mem.mood[0] ? mem.mood : "(none)", mem.pendingTouches,
-                  mem.lastCount);
+                  mem.lastCount, historyCount());
     Serial.printf("Heap: %u  uptime: %lus  next thought in: %lds\n",
                   ESP.getFreeHeap(), (unsigned long)((nowMs - bootMs) / 1000UL),
                   (long)((int32_t)(nextThoughtAt - nowMs) / 1000));
@@ -549,7 +627,7 @@ static void handleSerialLine(String line) {
     String cmd = line;
     cmd.toLowerCase();
     if (cmd == "help") {
-        Serial.println("commands: status, prompt, think, mode, invert, rgb, demo, portal, resetmem, reboot");
+        Serial.println("commands: status, prompt, think, mode, invert, rgb, demo, portal, resetmem, clearhist, reboot");
     } else if (cmd == "status") {
         printStatus(millis());
     } else if (cmd == "prompt") {
@@ -582,6 +660,7 @@ static void handleSerialLine(String line) {
     } else if (cmd == "portal") {
         displayStop();
         editorOpen = false;
+        historyOpen = false;
         bool res = portalRun(settings);
         applyPortalResult();
         asleep = false;
@@ -594,6 +673,9 @@ static void handleSerialLine(String line) {
         memoryReset(mem);
         refreshHeader();
         Serial.println("[cmd] memory cleared");
+    } else if (cmd == "clearhist") {
+        historyClear();
+        Serial.println("[cmd] history cleared");
     } else if (cmd == "reboot") {
         ESP.restart();
     } else if (cmd.length() > 0) {
@@ -633,8 +715,9 @@ void setup() {
                        displayMoodColor("curious"));
 
     memoryLoad(mem);
-    Serial.printf("boot #%u, total thoughts: %u\n", mem.bootCount,
-                  mem.totalThoughts);
+    historyLoad();
+    Serial.printf("boot #%u, total thoughts: %u, history: %d\n", mem.bootCount,
+                  mem.totalThoughts, historyCount());
 
     if (!settings.configured()) {
         Serial.println("[setup] no configuration; opening setup portal");
@@ -709,6 +792,7 @@ void loop() {
         delay(300);
         displayStop();
         editorOpen = false;
+        historyOpen = false;
         portalRun(settings);
         applyPortalResult();
         settingsOpen = false;
@@ -773,13 +857,13 @@ void loop() {
             displayStop();
             haveThought = false;
             displayLedOff();
-            if (!editorOpen) renderMain();
+            if (!editorOpen && !historyOpen) renderMain();
             setBacklight(90);
             nextCannedAt = nowMs + 2500UL;
             Serial.println("[sleep] screensaver on (no Groq requests)");
         }
-        if (!settingsOpen && !editorOpen && !displayTypingActive() &&
-            nowMs >= nextCannedAt) {
+        if (!settingsOpen && !editorOpen && !historyOpen &&
+            !displayTypingActive() && nowMs >= nextCannedAt) {
             String text, mood;
             getSleepCanned(sleepCannedIndex, text, mood);
             sleepCannedIndex = (sleepCannedIndex + 1) % sleepCannedCount();
@@ -794,7 +878,7 @@ void loop() {
         }
         if (!editorOpen) displayUpdate(nowMs);
         uint8_t desired;
-        if (settingsOpen || editorOpen) desired = 255;
+        if (settingsOpen || editorOpen || historyOpen) desired = 255;
         else if (displayTypingActive()) desired = 120;
         else desired = 55;
         setBacklight(desired);
@@ -808,7 +892,7 @@ void loop() {
         haveThought = false;
         displayLedOff();
         setBacklight(220);
-        renderMain();
+        if (!historyOpen) renderMain();
         nextThoughtAt = nowMs + 5000UL;
         lastThoughtShownAt = nowMs;
         Serial.println("[sleep] waking up");
@@ -820,7 +904,7 @@ void loop() {
     // ---- display animation + backlight --------------------------------------
     displayUpdate(nowMs);
     uint8_t desired;
-    if (settingsOpen || editorOpen || displayTypingActive()) {
+    if (settingsOpen || editorOpen || historyOpen || displayTypingActive()) {
         desired = 255;
     } else if (nowMs - lastThoughtShownAt < 20000UL) {
         desired = 255;
@@ -831,7 +915,7 @@ void loop() {
 
     // ---- think --------------------------------------------------------------
     if ((nowMs >= nextThoughtAt || forceThink) && !displayTypingActive() &&
-        !settingsOpen && !editorOpen) {
+        !settingsOpen && !editorOpen && !historyOpen) {
         bool forced = forceThink;
         forceThink = false;
         doThought(nowMs, timeValid, cachedEpoch, forced);
