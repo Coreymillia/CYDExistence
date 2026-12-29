@@ -651,6 +651,19 @@ static void answerQuestion(int choice, uint32_t nowMs) {
     Serial.printf("[question] answered %s: %s\n", label, opt);
 }
 
+static void reconcileServerQuota(int limit, int remaining) {
+    if (remaining < 0 || limit < (int)settings.dailyBudget) return;
+    int serverUsed = limit - remaining;
+    if (serverUsed > 0 && serverUsed > (int)mem.dayCount) {
+        if (serverUsed > 65535) serverUsed = 65535;
+        Serial.printf("[quota] server used %d > local %u; syncing\n", serverUsed,
+                      mem.dayCount);
+        mem.dayCount = (uint16_t)serverUsed;
+        memorySave(mem);
+        refreshHeader();
+    }
+}
+
 // ---- chat helpers ----------------------------------------------------------
 static void redrawChat() {
     if (!chatOpen) return;
@@ -719,6 +732,7 @@ static void sendChat() {
     chatStatus = "";
     redrawChat();
     ChatReply r = chatSend(settings, mem, msg);
+    reconcileServerQuota(r.quotaLimit, r.quotaRemaining);
     chatWaiting = false;
     if (r.ok) {
         chatInput = "";
@@ -1281,6 +1295,7 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
     BrainReply r = think(settings, mem, category, t, tValid, uptime,
                          firstThoughtThisBoot, rssi, ESP.getFreeHeap(),
                          WiFi.status() == WL_CONNECTED, weatherLine, qline);
+    reconcileServerQuota(r.quotaLimit, r.quotaRemaining);
 
     if (r.ok) {
         memoryAddThought(mem, r.thought, r.mood, r.wonder, t);

@@ -335,6 +335,17 @@ inside the 200K TPD free limit. The schedule spaces requests far beyond
 Failures: network/other failures back off 5 min; HTTP 429 backs off 30 min;
 401/403 backs off 1 hour. Attempts still count toward the local 75 cap.
 
+**Quota persistence hardening:** `dayKey` and `dayCount` are also stored in
+their own tiny NVS namespace (`quota`, keys `d`/`c`) on every request, separate
+from the larger memory JSON, and save failures are logged on serial. The
+memory JSON now keeps only the 3 prompt-relevant recent thoughts (the history
+log still keeps 16). After each successful Groq response, the device checks
+`x-ratelimit-limit-requests` and `x-ratelimit-remaining-requests`; if the
+server reports more requests used today than the local counter, it raises the
+local count to match (when the reported limit is at least the daily budget).
+Normal `pio run -t upload` preserves NVS; a full-chip erase wipes it, but this
+server-header sync recovers the true day count on the next request.
+
 NWS weather alert + forecast requests are **not** Groq requests and do not
 affect this quota; they are fetched about every 20 minutes (retry 5 min after
 a failure).

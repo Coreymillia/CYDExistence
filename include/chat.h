@@ -8,6 +8,8 @@ struct ChatReply {
     String reply;
     int httpCode = 0;
     String error;
+    int quotaLimit = -1;
+    int quotaRemaining = -1;
 };
 
 // Persistent conversation history lives in NVS ("chat" namespace).

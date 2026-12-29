@@ -526,6 +526,9 @@ static BrainReply callGroq(const Settings& s, const String& prompt) {
         r.error = "HTTP begin failed";
         return r;
     }
+    const char* tracked[] = {"x-ratelimit-limit-requests",
+                             "x-ratelimit-remaining-requests"};
+    http.collectHeaders(tracked, 2);
     http.addHeader("Content-Type", "application/json");
     http.addHeader("Authorization", "Bearer " + s.groqKey);
     http.addHeader("User-Agent", "CYD-Existence/1.0");
@@ -537,6 +540,12 @@ static BrainReply callGroq(const Settings& s, const String& prompt) {
                   http.errorToString(code);
         http.end();
         return r;
+    }
+    String lim = http.header("x-ratelimit-limit-requests");
+    String rem = http.header("x-ratelimit-remaining-requests");
+    if (lim.length() > 0 && rem.length() > 0) {
+        r.quotaLimit = lim.toInt();
+        r.quotaRemaining = rem.toInt();
     }
     String payload = http.getString();
     http.end();

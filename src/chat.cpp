@@ -231,6 +231,9 @@ ChatReply chatSend(const Settings& s, const Memory& m, const String& userText) {
         out.error = "HTTP begin failed";
         return out;
     }
+    const char* tracked[] = {"x-ratelimit-limit-requests",
+                             "x-ratelimit-remaining-requests"};
+    http.collectHeaders(tracked, 2);
     http.addHeader("Content-Type", "application/json");
     http.addHeader("Authorization", "Bearer " + s.groqKey);
     http.addHeader("User-Agent", "CYD-Existence/1.0");
@@ -240,6 +243,12 @@ ChatReply chatSend(const Settings& s, const Memory& m, const String& userText) {
         out.error = "HTTP request failed: " + String(code);
         http.end();
         return out;
+    }
+    String lim = http.header("x-ratelimit-limit-requests");
+    String rem = http.header("x-ratelimit-remaining-requests");
+    if (lim.length() > 0 && rem.length() > 0) {
+        out.quotaLimit = lim.toInt();
+        out.quotaRemaining = rem.toInt();
     }
     String payload = http.getString();
     http.end();

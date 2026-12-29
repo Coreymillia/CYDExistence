@@ -12,6 +12,8 @@ struct BrainReply {
     int httpCode = 0;
     String error;
     uint32_t totalTokens = 0;
+    int quotaLimit = -1;
+    int quotaRemaining = -1;
 };
 
 // Picks the next thought angle, avoiding an immediate repeat, and records it

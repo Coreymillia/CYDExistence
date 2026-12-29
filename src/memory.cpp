@@ -67,6 +67,16 @@ void memoryLoad(Memory& m) {
         }
     }
 
+    // Dedicated quota keys are the source of truth once present, so a large
+    // or failed memory JSON write can never lose the daily request count.
+    Preferences qp;
+    qp.begin("quota", true);
+    if (qp.isKey("d")) {
+        m.dayKey = qp.getUInt("d", 0);
+        m.dayCount = qp.getUShort("c", 0);
+    }
+    qp.end();
+
     m.bootCount++;
     memorySave(m);
 }
@@ -99,8 +109,21 @@ void memorySave(const Memory& m) {
 
     Preferences p;
     p.begin(NVS_MEM, false);
-    p.putString("mem", out);
+    size_t wrote = p.putString("mem", out);
+    if (wrote == 0) {
+        Serial.printf("[mem] WARN save failed (json size %u)\n",
+                      (unsigned)out.length());
+    }
     p.end();
+
+    Preferences qp;
+    qp.begin("quota", false);
+    size_t wd = qp.putUInt("d", m.dayKey);
+    size_t wc = qp.putUShort("c", m.dayCount);
+    if (wd == 0 || wc == 0) {
+        Serial.println("[quota] WARN save failed");
+    }
+    qp.end();
 }
 
 void memoryReset(Memory& m) {
@@ -109,6 +132,10 @@ void memoryReset(Memory& m) {
     p.begin(NVS_MEM, false);
     p.clear();
     p.end();
+    Preferences qp;
+    qp.begin("quota", false);
+    qp.clear();
+    qp.end();
     m.bootCount = 1;
     memorySave(m);
 }

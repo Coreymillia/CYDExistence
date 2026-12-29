@@ -142,7 +142,7 @@
 // Persistent memory limits
 #define MAX_THOUGHT_CHARS 240
 #define MAX_WONDER_CHARS  90
-#define RECENT_THOUGHTS   5
+#define RECENT_THOUGHTS   3
 #define MAX_WONDERS       3
 #define WONDER_TTL_THOUGHTS 10
 #define ALERT_MAX_PER_DAY 2
