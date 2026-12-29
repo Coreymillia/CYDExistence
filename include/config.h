@@ -34,12 +34,19 @@
 #define DEF_TZ     "EST5EDT,M3.2.0,M11.1.0"
 #define DEF_BUDGET 75
 #define MAX_BUDGET 75
+#define DEF_BG_COLOR   0
+#define DEF_TEXT_COLOR 0
 
-// Groq free tier is 100 requests/day shared by a key. We cap the device at 75
-// and leave 25 as breathing room / other use.
+// Groq free tier is 100 requests/day shared by a key, resetting at midnight
+// UTC. We cap the device at 75 and leave 25 as breathing room / other use.
 #define GROQ_ENDPOINT "https://api.groq.com/openai/v1/chat/completions"
 #define GROQ_MODEL    "openai/gpt-oss-20b"
 #define GROQ_MAX_COMPLETION_TOKENS 320
+
+// NWS active weather alerts (free, no API key, US only)
+#define NWS_ENDPOINT "https://api.weather.gov/alerts/active?point="
+#define WEATHER_REFRESH_MS (30UL * 60UL * 1000UL)
+#define WEATHER_RETRY_MS   (5UL * 60UL * 1000UL)
 
 // ---- touch calibration (same raw range as the working Cosmic project) ------
 #define TS_MINX 200
@@ -60,6 +67,33 @@
 #define SET_ROW_H    32
 #define SET_ROW_GAP  36
 #define SET_ROW_COUNT 5
+#define SETTINGS_PAGES 3
+
+// Arrow hit zones inside an adjustable settings row (offsets from SET_ROW_X)
+#define SET_ARROW_LEFT_OFF  242
+#define SET_ARROW_LEFT_W    26
+#define SET_ARROW_RIGHT_OFF 272
+#define SET_ARROW_RIGHT_W   26
+
+// Split bottom bar (same y as row 4)
+#define SET_BACK_X 10
+#define SET_BACK_W 148
+#define SET_NEXT_X 162
+#define SET_NEXT_W 148
+
+// On-device coordinate editor keypad
+#define ED_FIELD_X 10
+#define ED_FIELD_Y 38
+#define ED_FIELD_W 300
+#define ED_FIELD_H 30
+#define ED_KEY_X0 10
+#define ED_KEY_Y0 84
+#define ED_KEY_W 72
+#define ED_KEY_H 34
+#define ED_KEY_GAPX 4
+#define ED_KEY_GAPY 4
+#define ED_COLS 4
+#define ED_ROWS 4
 
 // Setup-portal on-device buttons
 #define SETUP_BTN_Y      184

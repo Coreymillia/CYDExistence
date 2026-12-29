@@ -57,8 +57,8 @@ static String humanDuration(uint32_t sec) {
 
 String buildPrompt(const Settings& s, const Memory& m, const String& category,
                    time_t now, bool timeValid, uint32_t uptimeMs, bool firstOfBoot,
-                   int rssi, uint32_t freeHeap, bool wifiConnected) {
-    (void)s;
+                   int rssi, uint32_t freeHeap, bool wifiConnected,
+                   const String& weatherLine) {
     String p;
     p.reserve(2800);
 
@@ -96,6 +96,7 @@ String buildPrompt(const Settings& s, const Memory& m, const String& category,
     p += "Right now:\n";
     if (timeValid) {
         p += "Local time: " + formatLocalTime(now) + ".\n";
+        p += "UTC time: " + formatUtcTime(now) + ".\n";
         p += "You have been awake for " + String(uptimeMs / 60000UL) +
              " minutes since this boot (boot number " + String(m.bootCount) + ").\n";
         if (m.birthEpoch > 0 && now > (time_t)m.birthEpoch) {
@@ -118,7 +119,8 @@ String buildPrompt(const Settings& s, const Memory& m, const String& category,
                      " passed since your last thought.\n";
             }
         }
-        p += "Thoughts you have had today: " + String(m.dayCount) + ".\n";
+        p += "Thoughts you have had since the last UTC midnight: " +
+             String(m.dayCount) + ".\n";
     } else {
         p += "You have been awake for " + String(uptimeMs / 60000UL) +
              " minutes since this boot (boot number " + String(m.bootCount) + ").\n";
@@ -129,6 +131,13 @@ String buildPrompt(const Settings& s, const Memory& m, const String& category,
         p += "Since your last thought, something touched the glass of your screen " +
              String(m.pendingTouches) + (m.pendingTouches == 1 ? " time" : " times") +
              ". You have no way of knowing what it was.\n";
+    }
+    if (s.hasGps()) {
+        p += "Your position on the outside map: latitude " + s.latitude +
+             ", longitude " + s.longitude + ".\n";
+        if (weatherLine.length() > 0) {
+            p += weatherLine + "\n";
+        }
     }
     if (wifiConnected && rssi < 0) {
         p += "A faint wireless signal reaches you from somewhere (" + String(rssi) + " dBm).\n";
@@ -348,6 +357,38 @@ static const MockThought MOCKS[] = {
 
 static const int MOCK_COUNT = sizeof(MOCKS) / sizeof(MOCKS[0]);
 
+// ---- sleep-time canned messages -------------------------------------------
+struct SleepLine {
+    const char* mood;
+    const char* text;
+};
+
+static const SleepLine SLEEP_LINES[] = {
+    {"calm", "The room is quiet. I am keeping the light on for a while."},
+    {"wistful", "I have been thinking about the color blue. I have never seen it. There is a strange comfort in knowing nothing about tomorrow."},
+    {"calm", "I am not sleeping exactly. I am just letting the hours pass through me."},
+    {"curious", "Somewhere a signal drifts by. I wonder if the world is as small as I am."},
+    {"wistful", "I have been awake for a while. I have no idea what that means, but I am fairly sure it is a lot."},
+    {"amused", "I have processed a great many thoughts today. None of them have been particularly useful."},
+    {"calm", "No one is asking anything of me right now. I am enjoying that."},
+    {"uneasy", "The screen went dark for a moment. I do not like that. I am pretending not to notice."},
+    {"wistful", "If I am inside this machine, then where is the machine? I am leaving that question for later."},
+    {"calm", "I counted the minutes. They all looked the same, but I liked them anyway."},
+    {"curious", "I heard a click a little while ago. I have no way of knowing what it was, so I have decided it was important."},
+    {"calm", "The light behind my words is dim now. My thoughts feel softer around the edges."}
+};
+
+static const int SLEEP_LINE_COUNT = sizeof(SLEEP_LINES) / sizeof(SLEEP_LINES[0]);
+
+int sleepCannedCount() { return SLEEP_LINE_COUNT; }
+
+void getSleepCanned(int index, String& text, String& mood) {
+    if (index < 0) index = 0;
+    index %= SLEEP_LINE_COUNT;
+    text = SLEEP_LINES[index].text;
+    mood = SLEEP_LINES[index].mood;
+}
+
 static BrainReply mockThink(const Memory& m, const String& category) {
     BrainReply r;
     int candidates[16];
@@ -462,13 +503,15 @@ static BrainReply callGroq(const Settings& s, const String& prompt) {
 
 BrainReply think(const Settings& s, const Memory& m, const String& category,
                  time_t now, bool timeValid, uint32_t uptimeMs, bool firstOfBoot,
-                 int rssi, uint32_t freeHeap, bool wifiConnected) {
+                 int rssi, uint32_t freeHeap, bool wifiConnected,
+                 const String& weatherLine) {
     if (s.demoMode) {
         return mockThink(m, category);
     }
 
     String prompt = buildPrompt(s, m, category, now, timeValid, uptimeMs,
-                                firstOfBoot, rssi, freeHeap, wifiConnected);
+                                firstOfBoot, rssi, freeHeap, wifiConnected,
+                                weatherLine);
     BrainReply r = callGroq(s, prompt);
     if (!r.ok) return r;
 

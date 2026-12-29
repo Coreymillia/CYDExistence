@@ -1,6 +1,8 @@
 #include "settings.h"
 #include "config.h"
 #include <Preferences.h>
+#include <stdlib.h>
+#include <math.h>
 
 Settings loadSettings() {
     Settings s;
@@ -22,12 +24,17 @@ Settings loadSettings() {
     s.invertDisplay = p.getBool("invert", false);
     s.colorSwap = p.getBool("rgbswap", false);
     s.mode = p.getUChar("mode", MODE_CALM);
+    s.bgColor = p.getUChar("bg", DEF_BG_COLOR);
+    s.textColor = p.getUChar("txt", DEF_TEXT_COLOR);
+    s.latitude = p.getString("lat", "");
+    s.longitude = p.getString("lon", "");
     p.end();
 
     if (s.mode < MODE_CALM || s.mode > MODE_MAX) s.mode = MODE_CALM;
+    if (s.bgColor >= 6) s.bgColor = DEF_BG_COLOR;
+    if (s.textColor >= 8) s.textColor = DEF_TEXT_COLOR;
     if (s.dailyBudget < 1) s.dailyBudget = 1;
     if (s.dailyBudget > MAX_BUDGET) s.dailyBudget = MAX_BUDGET;
-    // Reject malformed times early so the schedule always has usable values.
     if (parseHHMM(s.wakeTime, -1) < 0) s.wakeTime = DEF_WAKE;
     if (parseHHMM(s.sleepTime, -1) < 0) s.sleepTime = DEF_SLEEP;
     if (s.tz.length() == 0) s.tz = DEF_TZ;
@@ -48,6 +55,10 @@ void saveSettings(const Settings& s) {
     p.putBool("invert", s.invertDisplay);
     p.putBool("rgbswap", s.colorSwap);
     p.putUChar("mode", s.mode);
+    p.putUChar("bg", s.bgColor);
+    p.putUChar("txt", s.textColor);
+    p.putString("lat", s.latitude);
+    p.putString("lon", s.longitude);
     p.end();
 }
 
@@ -69,13 +80,12 @@ int parseHHMM(const String& s, int defMinutes) {
     return h * 60 + m;
 }
 
-uint32_t dayKeyFor(time_t now) {
-    struct tm tmv;
-    struct tm* lt = localtime(&now);
-    if (!lt) return 0;
-    tmv = *lt;
-    return (uint32_t)(tmv.tm_year + 1900) * 10000UL +
-           (uint32_t)(tmv.tm_mon + 1) * 100UL + (uint32_t)tmv.tm_mday;
+String formatHHMM(int minutes) {
+    minutes %= 1440;
+    if (minutes < 0) minutes += 1440;
+    char buf[8];
+    snprintf(buf, sizeof(buf), "%02d:%02d", minutes / 60, minutes % 60);
+    return String(buf);
 }
 
 static int minuteOfDay(time_t now, int* secOut = nullptr) {
@@ -108,6 +118,30 @@ int secondsUntilSleep(time_t now, int wakeMin, int sleepMin) {
     return s < 0 ? 0 : s;
 }
 
+uint32_t awakeSecondsBetween(time_t start, time_t end, int wakeMin, int sleepMin) {
+    if (end <= start) return 0;
+    uint32_t total = 0;
+    time_t t = start;
+    while (t < end) {
+        time_t next = t + 60;
+        if (next > end) next = end;
+        if (isAwakeAt(t, wakeMin, sleepMin)) {
+            total += (uint32_t)(next - t);
+        }
+        t = next;
+    }
+    return total;
+}
+
+uint32_t utcDayKey(time_t now) {
+    if (now <= 0) return 0;
+    return (uint32_t)(now / 86400);
+}
+
+time_t nextUtcMidnight(time_t now) {
+    return (time_t)((now / 86400 + 1) * 86400);
+}
+
 String formatLocalTime(time_t now) {
     static const char* DAYS[] = {"Sunday", "Monday", "Tuesday", "Wednesday",
                                  "Thursday", "Friday", "Saturday"};
@@ -119,9 +153,38 @@ String formatLocalTime(time_t now) {
     int hour12 = lt->tm_hour % 12;
     if (hour12 == 0) hour12 = 12;
     const char* ampm = lt->tm_hour < 12 ? "AM" : "PM";
-    char buf[80];
-    snprintf(buf, sizeof(buf), "%d:%02d %s, %s %s %d", hour12, lt->tm_min,
+    char buf[90];
+    snprintf(buf, sizeof(buf), "%d:%02d %s, %s, %s %d, %d", hour12, lt->tm_min,
              ampm, DAYS[lt->tm_wday % 7], MONTHS[lt->tm_mon % 12],
-             lt->tm_mday);
+             lt->tm_mday, lt->tm_year + 1900);
     return String(buf);
+}
+
+String formatUtcTime(time_t now) {
+    struct tm* gt = gmtime(&now);
+    if (!gt) return "";
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d UTC",
+             gt->tm_year + 1900, gt->tm_mon + 1, gt->tm_mday, gt->tm_hour,
+             gt->tm_min);
+    return String(buf);
+}
+
+bool parseCoord(const String& s, float minVal, float maxVal, float& out) {
+    String t = s;
+    t.trim();
+    if (t.length() == 0 || t.length() > 15) return false;
+    bool hasDigit = false;
+    for (unsigned i = 0; i < t.length(); i++) {
+        char c = t.charAt(i);
+        if (isDigit(c)) hasDigit = true;
+    }
+    if (!hasDigit) return false;
+    char* end = nullptr;
+    float v = strtof(t.c_str(), &end);
+    if (!end || *end != '\0') return false;
+    if (!isfinite(v)) return false;
+    if (v < minVal || v > maxVal) return false;
+    out = v;
+    return true;
 }

@@ -189,6 +189,16 @@ static String pageForm(const Settings& cur) {
          "<input type='number' name='budget' min='1' max='" + String(MAX_BUDGET) +
          "' value='" + String(cur.dailyBudget) + "'>";
 
+    // ---- GPS coordinates (NWS weather alerts) ----
+    h += "<label>Latitude / Longitude (for NWS weather alerts)</label>";
+    h += "<div class='row'><div><input type='text' name='lat' maxlength='15' "
+         "placeholder='e.g. 40.7128' value='" + htmlEscape(cur.latitude) +
+         "'></div><div><input type='text' name='lon' maxlength='15' "
+         "placeholder='e.g. -74.0060' value='" + htmlEscape(cur.longitude) +
+         "'></div></div>";
+    h += "<div class='hint'>US coordinates enable free NWS active weather "
+         "alerts in the character's context. Leave blank to disable.</div>";
+
     // ---- timezone dropdown ----
     h += "<label>Timezone</label><select name='tz'>";
     bool tzMatched = false;
@@ -203,6 +213,22 @@ static String pageForm(const Settings& cur) {
     if (!tzMatched) {
         h += "<option value='" + htmlEscape(tz) + "' selected>Custom: " +
              htmlEscape(tz) + "</option>";
+    }
+    h += "</select>";
+
+    // ---- display colours ----
+    h += "<label>Background colour</label><select name='bg'>";
+    for (uint8_t i = 0; i < displayBgCount(); i++) {
+        h += "<option value='" + String(i) + "'";
+        if (cur.bgColor == i) h += " selected";
+        h += ">" + String(displayBgName(i)) + "</option>";
+    }
+    h += "</select>";
+    h += "<label>Text colour</label><select name='txt'>";
+    for (uint8_t i = 0; i < displayTextCount(); i++) {
+        h += "<option value='" + String(i) + "'";
+        if (cur.textColor == i) h += " selected";
+        h += ">" + String(displayTextName(i)) + "</option>";
     }
     h += "</select>";
 
@@ -241,6 +267,28 @@ static Settings settingsFromForm(const Settings& base, bool forceDemo) {
     if (server.hasArg("tz")) s.tz = server.arg("tz");
     if (server.hasArg("budget")) {
         s.dailyBudget = (uint16_t)constrain(server.arg("budget").toInt(), 1, MAX_BUDGET);
+    }
+    if (server.hasArg("bg")) {
+        s.bgColor = (uint8_t)constrain(server.arg("bg").toInt(), 0,
+                                      (int)displayBgCount() - 1);
+    }
+    if (server.hasArg("txt")) {
+        s.textColor = (uint8_t)constrain(server.arg("txt").toInt(), 0,
+                                        (int)displayTextCount() - 1);
+    }
+    if (server.hasArg("lat")) {
+        String v = server.arg("lat");
+        v.trim();
+        float f;
+        if (parseCoord(v, -90.0f, 90.0f, f)) s.latitude = v;
+        else s.latitude = "";
+    }
+    if (server.hasArg("lon")) {
+        String v = server.arg("lon");
+        v.trim();
+        float f;
+        if (parseCoord(v, -180.0f, 180.0f, f)) s.longitude = v;
+        else s.longitude = "";
     }
     s.demoMode = forceDemo ? true : server.hasArg("demo");
     s.invertDisplay = server.hasArg("invert");

@@ -8,6 +8,7 @@
 #include "brain.h"
 #include "touch_sense.h"
 #include "portal.h"
+#include "weather.h"
 
 static Settings settings;
 static Memory mem;
@@ -16,6 +17,7 @@ static uint32_t bootMs = 0;
 static uint32_t lastNtpTry = 0;
 static uint32_t lastWifiTry = 0;
 static uint32_t nextThoughtAt = 0;
+static uint32_t nextCannedAt = 0;
 static uint32_t lastThoughtShownAt = 0;
 static uint32_t wakeOverrideUntil = 0;
 static uint8_t currentBacklight = 255;
@@ -32,9 +34,21 @@ static int sleepMin = 23 * 60;
 // ---- UI state --------------------------------------------------------------
 static int currentMode = MODE_CALM;
 static bool settingsOpen = false;
+static int settingsPage = 0;
+static bool editorOpen = false;
+static int editorMode = -1;  // 0 = latitude, 1 = longitude
+static String editorValue;
+static int sleepCannedIndex = 0;
 static String lastThoughtText;
 static String lastThoughtMood = "calm";
 static bool haveThought = false;
+
+// ---- weather (NWS) state ---------------------------------------------------
+static String weatherLine;
+static bool weatherValid = false;
+static uint32_t weatherFetchedAt = 0;
+static uint32_t weatherLastAttempt = 0;
+static bool weatherAttempted = false;
 
 static String serialBuf;
 
@@ -44,13 +58,23 @@ static void setBacklight(uint8_t level) {
     displayBacklight(level);
 }
 
+static void refreshHeader() {
+    if (editorOpen) return;
+    displayDrawHeader(currentMode, settingsOpen, settingsPage, mem.dayCount,
+                      settings.dailyBudget, settings.demoMode);
+}
+
 static void renderMain() {
+    if (editorOpen) return;
     if (settingsOpen) {
-        displayDrawHeader(currentMode, true);
-        displayDrawSettings(settings.invertDisplay, settings.colorSwap,
-                            settings.demoMode);
+        refreshHeader();
+        displayDrawSettingsPage(settingsPage, settings.invertDisplay,
+                                settings.colorSwap, settings.demoMode, wakeMin,
+                                sleepMin, settings.bgColor, settings.textColor,
+                                settings.dailyBudget, settings.latitude,
+                                settings.longitude);
     } else {
-        displayDrawHeader(currentMode, false);
+        refreshHeader();
         if (haveThought) {
             displayShowStatic(lastThoughtText, lastThoughtMood, currentMode);
         } else {
@@ -71,20 +95,95 @@ static void changeMode(int dir) {
 }
 
 static void applyPortalResult() {
-    // The portal may have changed settings and returns here only when the
-    // user skipped / chose demo mode (save & close restart the device).
     displaySetInvert(settings.invertDisplay);
     displaySetColorSwap(settings.colorSwap);
+    displaySetColors(settings.bgColor, settings.textColor);
     wakeMin = parseHHMM(settings.wakeTime, 8 * 60);
     sleepMin = parseHHMM(settings.sleepTime, 23 * 60);
     lastWifiTry = 0;
+    weatherValid = false;
+    weatherAttempted = false;
+    weatherLastAttempt = 0;
+    weatherLine = "";
+}
+
+static void openEditor(int which) {
+    editorOpen = true;
+    editorMode = which;
+    editorValue = (which == 0) ? settings.latitude : settings.longitude;
+    displayDrawEditor(which == 0 ? "LATITUDE" : "LONGITUDE", editorValue);
+}
+
+static bool handleEditorTap(int x, int y) {
+    if (x < ED_KEY_X0 || y < ED_KEY_Y0) return true;
+    int col = (x - ED_KEY_X0) / (ED_KEY_W + ED_KEY_GAPX);
+    int row = (y - ED_KEY_Y0) / (ED_KEY_H + ED_KEY_GAPY);
+    if (col < 0 || col >= ED_COLS || row < 0 || row >= ED_ROWS) return true;
+    int ox = (x - ED_KEY_X0) % (ED_KEY_W + ED_KEY_GAPX);
+    int oy = (y - ED_KEY_Y0) % (ED_KEY_H + ED_KEY_GAPY);
+    if (ox >= ED_KEY_W || oy >= ED_KEY_H) return true;
+
+    const char* label = displayEditorKeyLabel(row * ED_COLS + col);
+    if (strcmp(label, "CANCEL") == 0) {
+        editorOpen = false;
+        renderMain();
+        return true;
+    }
+    if (strcmp(label, "OK") == 0) {
+        float v;
+        bool ok;
+        if (editorValue.length() == 0) {
+            ok = true;  // empty clears this coordinate
+        } else {
+            ok = (editorMode == 0)
+                     ? parseCoord(editorValue, -90.0f, 90.0f, v)
+                     : parseCoord(editorValue, -180.0f, 180.0f, v);
+        }
+        if (ok) {
+            if (editorMode == 0) settings.latitude = editorValue;
+            else settings.longitude = editorValue;
+            saveSettings(settings);
+            weatherValid = false;
+            weatherAttempted = false;
+            weatherLastAttempt = 0;
+            weatherLine = "";
+            editorOpen = false;
+            renderMain();
+            Serial.printf("[gps] %s, %s\n", settings.latitude.c_str(),
+                          settings.longitude.c_str());
+        }
+        return true;
+    }
+    if (strcmp(label, "DEL") == 0) {
+        if (editorValue.length() > 0)
+            editorValue.remove(editorValue.length() - 1);
+    } else if (strcmp(label, "CLR") == 0) {
+        editorValue = "";
+    } else if (label[0] && strlen(label) == 1) {
+        char c = label[0];
+        if (editorValue.length() < 12) {
+            if (c == '-') {
+                if (editorValue.length() == 0) editorValue += '-';
+            } else if (c == '.') {
+                if (editorValue.indexOf('.') < 0 && editorValue != "-")
+                    editorValue += '.';
+            } else if (isDigit(c)) {
+                editorValue += c;
+            }
+        }
+    }
+    displayDrawEditor(editorMode == 0 ? "LATITUDE" : "LONGITUDE", editorValue);
+    return true;
 }
 
 static bool handleUiTap(int x, int y) {
+    if (editorOpen) return handleEditorTap(x, y);
+
     if (y >= 0 && y < HEADER_H) {
         if (x >= 0 && x < HDR_BACK_W) {
             if (settingsOpen) {
                 settingsOpen = false;
+                settingsPage = 0;
                 renderMain();
             } else {
                 changeMode(-1);
@@ -94,50 +193,125 @@ static bool handleUiTap(int x, int y) {
         } else if (x >= HDR_SET_X) {
             if (settingsOpen) {
                 settingsOpen = false;
+                settingsPage = 0;
             } else {
                 displayStop();
                 settingsOpen = true;
+                settingsPage = 0;
             }
             renderMain();
         }
-        return true;  // header taps are always UI, never "a touch from outside"
+        return true;
     }
 
     if (!settingsOpen) return false;
 
-    if (x >= SET_ROW_X && x <= SET_ROW_X + SET_ROW_W) {
-        for (int i = 0; i < SET_ROW_COUNT; i++) {
-            int ry = SET_ROW_Y + i * SET_ROW_GAP;
-            if (y >= ry && y < ry + SET_ROW_H) {
-                switch (i) {
-                    case 0:
-                        settings.invertDisplay = !settings.invertDisplay;
-                        saveSettings(settings);
-                        displaySetInvert(settings.invertDisplay);
-                        break;
-                    case 1:
-                        settings.colorSwap = !settings.colorSwap;
-                        saveSettings(settings);
-                        displaySetColorSwap(settings.colorSwap);
-                        break;
-                    case 2:
-                        settings.demoMode = !settings.demoMode;
-                        saveSettings(settings);
-                        break;
-                    case 3: {
-                        bool res = portalRun(settings);
-                        applyPortalResult();
-                        if (res) settingsOpen = false;
-                        break;
-                    }
-                    case 4:
-                        settingsOpen = false;
-                        break;
+    // Bottom split bar: BACK | NEXT
+    int bottomY = SET_ROW_Y + 4 * SET_ROW_GAP;
+    if (y >= bottomY && y < bottomY + SET_ROW_H) {
+        if (x >= SET_BACK_X && x < SET_BACK_X + SET_BACK_W) {
+            if (settingsPage == 0) {
+                settingsOpen = false;
+            } else {
+                settingsPage--;
+            }
+            renderMain();
+            return true;
+        }
+        if (x >= SET_NEXT_X && x < SET_NEXT_X + SET_NEXT_W) {
+            settingsPage = (settingsPage + 1) % SETTINGS_PAGES;
+            renderMain();
+            return true;
+        }
+    }
+
+    if (x >= SET_ROW_X && x <= SET_ROW_X + SET_ROW_W && y >= SET_ROW_Y &&
+        y < SET_ROW_Y + 4 * SET_ROW_GAP) {
+        int row = (y - SET_ROW_Y) / SET_ROW_GAP;
+        int ry = SET_ROW_Y + row * SET_ROW_GAP;
+        if (y >= ry + SET_ROW_H) return true;  // gap between rows
+
+        bool leftArrow = x >= SET_ROW_X + SET_ARROW_LEFT_OFF &&
+                         x < SET_ROW_X + SET_ARROW_LEFT_OFF + SET_ARROW_LEFT_W;
+        bool rightArrow = x >= SET_ROW_X + SET_ARROW_RIGHT_OFF &&
+                          x < SET_ROW_X + SET_ARROW_RIGHT_OFF + SET_ARROW_RIGHT_W;
+
+        if (settingsPage == 0) {
+            switch (row) {
+                case 0:
+                    settings.invertDisplay = !settings.invertDisplay;
+                    saveSettings(settings);
+                    displaySetInvert(settings.invertDisplay);
+                    break;
+                case 1:
+                    settings.colorSwap = !settings.colorSwap;
+                    saveSettings(settings);
+                    displaySetColorSwap(settings.colorSwap);
+                    break;
+                case 2:
+                    settings.demoMode = !settings.demoMode;
+                    saveSettings(settings);
+                    break;
+                case 3: {
+                    bool res = portalRun(settings);
+                    applyPortalResult();
+                    if (res) settingsOpen = false;
+                    break;
                 }
-                renderMain();
-                return true;
+            }
+        } else if (settingsPage == 1) {
+            int delta = rightArrow ? 30 : (leftArrow ? -30 : 0);
+            if (row == 0 && delta) {
+                wakeMin = (wakeMin + delta + 1440) % 1440;
+                settings.wakeTime = formatHHMM(wakeMin);
+                saveSettings(settings);
+            } else if (row == 1 && delta) {
+                sleepMin = (sleepMin + delta + 1440) % 1440;
+                settings.sleepTime = formatHHMM(sleepMin);
+                saveSettings(settings);
+            } else if (row == 2 && (leftArrow || rightArrow)) {
+                int n = displayBgCount();
+                int idx = settings.bgColor;
+                idx = rightArrow ? (idx + 1) % n : (idx - 1 + n) % n;
+                settings.bgColor = (uint8_t)idx;
+                saveSettings(settings);
+                displaySetColors(settings.bgColor, settings.textColor);
+            } else if (row == 3 && (leftArrow || rightArrow)) {
+                int n = displayTextCount();
+                int idx = settings.textColor;
+                idx = rightArrow ? (idx + 1) % n : (idx - 1 + n) % n;
+                settings.textColor = (uint8_t)idx;
+                saveSettings(settings);
+                displaySetColors(settings.bgColor, settings.textColor);
+            }
+        } else {  // page 2
+            switch (row) {
+                case 0:
+                    openEditor(0);
+                    return true;
+                case 1:
+                    openEditor(1);
+                    return true;
+                case 2: {
+                    int delta = rightArrow ? 5 : (leftArrow ? -5 : 0);
+                    if (delta) {
+                        int b = (int)settings.dailyBudget + delta;
+                        if (b < 1) b = 1;
+                        if (b > MAX_BUDGET) b = MAX_BUDGET;
+                        settings.dailyBudget = (uint16_t)b;
+                        saveSettings(settings);
+                    }
+                    break;
+                }
+                case 3:
+                    weatherAttempted = false;
+                    weatherLastAttempt = 0;
+                    Serial.println("[weather] refresh requested");
+                    break;
             }
         }
+        renderMain();
+        return true;
     }
     return true;  // settings screen consumes all content taps
 }
@@ -158,6 +332,7 @@ static bool connectWifi(uint32_t timeoutMs) {
         TouchEvents ev = touchPoll(millis());
         if (ev.longHold) {
             displayStop();
+            editorOpen = false;
             portalRun(settings);
             applyPortalResult();
         }
@@ -174,6 +349,7 @@ static bool waitForTime(uint32_t timeoutMs) {
         TouchEvents ev = touchPoll(millis());
         if (ev.longHold) {
             displayStop();
+            editorOpen = false;
             portalRun(settings);
             applyPortalResult();
         }
@@ -182,6 +358,8 @@ static bool waitForTime(uint32_t timeoutMs) {
     return false;
 }
 
+// Quota resets at 00:00 UTC. Spread the remaining requests over the awake
+// time left in this UTC day, regardless of where local midnight falls.
 static uint32_t nextIntervalMs(uint32_t nowMs, bool tValid, time_t epoch) {
     (void)nowMs;
     if (settings.demoMode) {
@@ -192,17 +370,25 @@ static uint32_t nextIntervalMs(uint32_t nowMs, bool tValid, time_t epoch) {
         return (uint32_t)(86400000UL / (uint32_t)budget);
     }
     int remaining = budget - (int)mem.dayCount;
-    if (remaining <= 0) return 3600000UL;
-
-    int secToSleep = secondsUntilSleep(epoch, wakeMin, sleepMin);
-    if (secToSleep <= 0) secToSleep = 86400;
-    int iv = secToSleep / remaining;
-    if (iv < 120) iv = 120;
+    time_t nextMid = nextUtcMidnight(epoch);
+    if (remaining <= 0) {
+        uint32_t waitMs = (uint32_t)(nextMid - epoch) * 1000UL;
+        if (waitMs < 60000UL) waitMs = 60000UL;
+        return waitMs + 2000UL;
+    }
+    uint32_t awakeSec = awakeSecondsBetween(epoch, nextMid, wakeMin, sleepMin);
+    if (awakeSec < 60) {
+        uint32_t waitMs = (uint32_t)(nextMid - epoch) * 1000UL;
+        if (waitMs < 60000UL) waitMs = 60000UL;
+        return waitMs + 2000UL;
+    }
+    int iv = (int)(awakeSec / (uint32_t)remaining);
+    if (iv < 90) iv = 90;
     int jitter = iv / 12;
     if (jitter > 0) {
         iv += (int)(esp_random() % (uint32_t)(2 * jitter + 1)) - jitter;
     }
-    if (iv < 90) iv = 90;
+    if (iv < 60) iv = 60;
     return (uint32_t)iv * 1000UL;
 }
 
@@ -223,7 +409,7 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
             return;
         }
         if (mem.dayCount >= settings.dailyBudget) {
-            nextThoughtAt = nowMs + 3600000UL;
+            nextThoughtAt = nowMs + (uint32_t)(nextUtcMidnight(epoch) - epoch + 2) * 1000UL;
             return;
         }
     }
@@ -233,6 +419,7 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
     if (!demo) {
         mem.dayCount++;
         memorySave(mem);
+        refreshHeader();
     }
 
     int rssi = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0;
@@ -241,7 +428,7 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
 
     BrainReply r = think(settings, mem, category, t, tValid, uptime,
                          firstThoughtThisBoot, rssi, ESP.getFreeHeap(),
-                         WiFi.status() == WL_CONNECTED);
+                         WiFi.status() == WL_CONNECTED, weatherLine);
 
     if (r.ok) {
         memoryAddThought(mem, r.thought, r.mood, r.wonder, t);
@@ -271,13 +458,43 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
     }
 }
 
+static void maybeFetchWeather(uint32_t nowMs) {
+    if (!settings.hasGps()) return;
+    if (WiFi.status() != WL_CONNECTED) return;
+    if (settingsOpen || editorOpen || displayTypingActive()) return;
+    bool due = false;
+    if (!weatherAttempted) due = true;
+    else if (weatherValid && nowMs - weatherFetchedAt > WEATHER_REFRESH_MS) due = true;
+    else if (!weatherValid && nowMs - weatherLastAttempt > WEATHER_RETRY_MS) due = true;
+    if (!due) return;
+
+    weatherAttempted = true;
+    weatherLastAttempt = nowMs;
+    WeatherResult wr = weatherFetch(settings);
+    if (wr.ok) {
+        weatherValid = true;
+        weatherFetchedAt = nowMs;
+        if (wr.hasAlerts) {
+            weatherLine = "Active weather alerts near that position: " +
+                          wr.summary + ".";
+        } else {
+            weatherLine = "Active weather alerts near that position: none right now.";
+        }
+        Serial.printf("[weather] %s\n", weatherLine.c_str());
+    } else {
+        weatherValid = false;
+        weatherLine = "";
+        Serial.printf("[weather] failed: %s\n", wr.error.c_str());
+    }
+}
+
 static void printStatus(uint32_t nowMs) {
     time_t ep = time(nullptr);
     bool tv = ep > 1700000000;
     Serial.println("---- status ----");
-    Serial.printf("Mode: %d  settingsOpen: %s  haveThought: %s\n",
-                  currentMode, settingsOpen ? "yes" : "no",
-                  haveThought ? "yes" : "no");
+    Serial.printf("Mode: %d  settings: %s (page %d)  editor: %s  thought: %s\n",
+                  currentMode, settingsOpen ? "open" : "closed", settingsPage,
+                  editorOpen ? "open" : "closed", haveThought ? "yes" : "no");
     Serial.printf("WiFi: %s  IP: %s  RSSI: %d\n",
                   WiFi.status() == WL_CONNECTED ? "connected" : "offline",
                   WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "-",
@@ -288,14 +505,22 @@ static void printStatus(uint32_t nowMs) {
                   settings.demoMode ? "yes" : "no",
                   settings.invertDisplay ? "yes" : "no",
                   settings.colorSwap ? "yes" : "no");
-    Serial.printf("Time: %s  %s\n", tv ? formatLocalTime(ep).c_str() : "not synced",
-                  isAwakeAt(ep, wakeMin, sleepMin) || !tv ? "awake" : "asleep");
+    Serial.printf("Time: %s  %s  UTC day %u\n",
+                  tv ? formatLocalTime(ep).c_str() : "not synced",
+                  isAwakeAt(ep, wakeMin, sleepMin) || !tv ? "awake" : "sleep-ing",
+                  tv ? utcDayKey(ep) : 0);
     Serial.printf("Wake/sleep: %s / %s  TZ: %s  budget: %u\n",
                   settings.wakeTime.c_str(), settings.sleepTime.c_str(),
                   settings.tz.c_str(), settings.dailyBudget);
-    Serial.printf("Today: %u/%u  boot: %u  total thoughts: %u\n",
+    Serial.printf("Today (UTC): %u/%u  boot: %u  total thoughts: %u\n",
                   mem.dayCount, settings.dailyBudget, mem.bootCount,
                   mem.totalThoughts);
+    Serial.printf("Colors: bg %s, text %s  GPS: %s,%s  weather: %s\n",
+                  displayBgName(settings.bgColor),
+                  displayTextName(settings.textColor),
+                  settings.latitude.length() ? settings.latitude.c_str() : "-",
+                  settings.longitude.length() ? settings.longitude.c_str() : "-",
+                  weatherValid ? (weatherLine.length() ? weatherLine.c_str() : "(none)") : "(not fetched)");
     Serial.printf("Mood: %s  pending touches: %u  last thoughts: %u\n",
                   mem.mood[0] ? mem.mood : "(none)", mem.pendingTouches,
                   mem.lastCount);
@@ -312,7 +537,8 @@ static void printPrompt() {
     int rssi = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0;
     String p = buildPrompt(settings, mem, cat, tv ? ep : (time_t)0, tv,
                            millis() - bootMs, firstThoughtThisBoot, rssi,
-                           ESP.getFreeHeap(), WiFi.status() == WL_CONNECTED);
+                           ESP.getFreeHeap(), WiFi.status() == WL_CONNECTED,
+                           weatherLine);
     Serial.println("---- prompt preview ----");
     Serial.println(p);
     Serial.println("---- end prompt ----");
@@ -351,18 +577,22 @@ static void handleSerialLine(String line) {
         settings.demoMode = !settings.demoMode;
         saveSettings(settings);
         if (settingsOpen) renderMain();
+        else refreshHeader();
         Serial.printf("[cmd] demo mode: %s\n", settings.demoMode ? "on" : "off");
     } else if (cmd == "portal") {
         displayStop();
+        editorOpen = false;
         bool res = portalRun(settings);
         applyPortalResult();
         asleep = false;
         if (res) {
             settingsOpen = false;
+            settingsPage = 0;
             renderMain();
         }
     } else if (cmd == "resetmem") {
         memoryReset(mem);
+        refreshHeader();
         Serial.println("[cmd] memory cleared");
     } else if (cmd == "reboot") {
         ESP.restart();
@@ -395,6 +625,7 @@ void setup() {
     wakeMin = parseHHMM(settings.wakeTime, 8 * 60);
     sleepMin = parseHHMM(settings.sleepTime, 23 * 60);
     currentMode = settings.mode;
+    displaySetColors(settings.bgColor, settings.textColor);
 
     displayBegin(settings.invertDisplay, settings.colorSwap);
     touchBegin();
@@ -444,6 +675,7 @@ void setup() {
     lastThoughtShownAt = bootMs;
     haveThought = false;
     settingsOpen = false;
+    editorOpen = false;
     displayStop();
     renderMain();
     setBacklight(200);
@@ -458,13 +690,13 @@ void setup() {
 void loop() {
     uint32_t nowMs = millis();
 
-    // ---- touch: header/settings UI, sense taps, long hold for setup ---------
+    // ---- touch: header/settings/editor UI, sense taps, long hold ------------
     TouchEvents ev = touchPoll(nowMs);
     if (ev.taps > 0) {
         Serial.printf("[touch] tap x=%d y=%d raw=%d,%d\n", ev.x, ev.y,
                       ev.rawX, ev.rawY);
         bool consumed = handleUiTap(ev.x, ev.y);
-        if (!consumed && !settingsOpen) {
+        if (!consumed && !settingsOpen && !editorOpen) {
             mem.pendingTouches += ev.taps;
             if (mem.pendingTouches > 999) mem.pendingTouches = 999;
             Serial.printf("[touch] sense tap (pending %u)\n", mem.pendingTouches);
@@ -476,9 +708,11 @@ void loop() {
                            displayMoodColor("curious"));
         delay(300);
         displayStop();
+        editorOpen = false;
         portalRun(settings);
         applyPortalResult();
         settingsOpen = false;
+        settingsPage = 0;
         asleep = false;
         renderMain();
     }
@@ -494,15 +728,16 @@ void loop() {
         timeValid = false;
     }
 
-    // ---- day boundary / quota reset ----------------------------------------
+    // ---- UTC day boundary / quota reset -------------------------------------
     if (timeValid) {
-        uint32_t dk = dayKeyFor(cachedEpoch);
+        uint32_t dk = utcDayKey(cachedEpoch);
         if (dk != mem.dayKey) {
             bool wasCapped = mem.dayCount >= settings.dailyBudget;
             mem.dayKey = dk;
             mem.dayCount = 0;
             memorySave(mem);
-            Serial.printf("[day] new day %u; quota reset\n", dk);
+            Serial.printf("[day] new UTC day %u; quota reset\n", dk);
+            refreshHeader();
             if (wasCapped) nextThoughtAt = nowMs + 5000UL;
         }
     }
@@ -532,14 +767,38 @@ void loop() {
                        (int32_t)(wakeOverrideUntil - nowMs) > 0;
 
     if (!activeAwake) {
+        // Sleep screensaver: canned messages, no Groq requests, dimmed screen
         if (!asleep) {
             asleep = true;
             displayStop();
-            setBacklight(0);
+            haveThought = false;
             displayLedOff();
-            Serial.println("[sleep] going dark until wake time");
+            if (!editorOpen) renderMain();
+            setBacklight(90);
+            nextCannedAt = nowMs + 2500UL;
+            Serial.println("[sleep] screensaver on (no Groq requests)");
         }
-        delay(10);
+        if (!settingsOpen && !editorOpen && !displayTypingActive() &&
+            nowMs >= nextCannedAt) {
+            String text, mood;
+            getSleepCanned(sleepCannedIndex, text, mood);
+            sleepCannedIndex = (sleepCannedIndex + 1) % sleepCannedCount();
+            lastThoughtText = text;
+            lastThoughtMood = mood;
+            haveThought = true;
+            displayStartTyping(text, mood, nowMs, currentMode);
+            displayMoodLed(mood);
+            lastThoughtShownAt = nowMs;
+            nextCannedAt = nowMs + 55000UL + (esp_random() % 45000UL);
+            Serial.println("[sleep] canned message");
+        }
+        if (!editorOpen) displayUpdate(nowMs);
+        uint8_t desired;
+        if (settingsOpen || editorOpen) desired = 255;
+        else if (displayTypingActive()) desired = 120;
+        else desired = 55;
+        setBacklight(desired);
+        delay(8);
         return;
     }
 
@@ -555,10 +814,13 @@ void loop() {
         Serial.println("[sleep] waking up");
     }
 
+    // ---- NWS weather alerts (not Groq; free NWS endpoint) -------------------
+    maybeFetchWeather(nowMs);
+
     // ---- display animation + backlight --------------------------------------
     displayUpdate(nowMs);
     uint8_t desired;
-    if (settingsOpen || displayTypingActive()) {
+    if (settingsOpen || editorOpen || displayTypingActive()) {
         desired = 255;
     } else if (nowMs - lastThoughtShownAt < 20000UL) {
         desired = 255;
@@ -568,7 +830,8 @@ void loop() {
     setBacklight(desired);
 
     // ---- think --------------------------------------------------------------
-    if ((nowMs >= nextThoughtAt || forceThink) && !displayTypingActive()) {
+    if ((nowMs >= nextThoughtAt || forceThink) && !displayTypingActive() &&
+        !settingsOpen && !editorOpen) {
         bool forced = forceThink;
         forceThink = false;
         doThought(nowMs, timeValid, cachedEpoch, forced);

@@ -22,9 +22,15 @@ String pickCategory(Memory& m);
 // exactly what would be sent.
 String buildPrompt(const Settings& s, const Memory& m, const String& category,
                    time_t now, bool timeValid, uint32_t uptimeMs, bool firstOfBoot,
-                   int rssi, uint32_t freeHeap, bool wifiConnected);
+                   int rssi, uint32_t freeHeap, bool wifiConnected,
+                   const String& weatherLine);
 
 // Calls Groq (or produces a mock thought in demo mode).
 BrainReply think(const Settings& s, const Memory& m, const String& category,
                  time_t now, bool timeValid, uint32_t uptimeMs, bool firstOfBoot,
-                 int rssi, uint32_t freeHeap, bool wifiConnected);
+                 int rssi, uint32_t freeHeap, bool wifiConnected,
+                 const String& weatherLine);
+
+// Sleep-time canned messages (display only; never sent to Groq or saved).
+int sleepCannedCount();
+void getSleepCanned(int index, String& text, String& mood);

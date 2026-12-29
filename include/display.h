@@ -4,6 +4,12 @@
 void displayBegin(bool invert, bool colorSwap);
 void displaySetInvert(bool invert);
 void displaySetColorSwap(bool swap);
+void displaySetColors(uint8_t bgIndex, uint8_t textIndex);
+const char* displayBgName(uint8_t idx);
+const char* displayTextName(uint8_t idx);
+uint8_t displayBgCount();
+uint8_t displayTextCount();
+
 void displayBacklight(uint8_t level);   // 0..255
 void displayLedOff();
 void displayMoodLed(const String& mood);
@@ -14,10 +20,17 @@ void displayShowMessage(const String& line1, const String& line2,
 void displayShowSetup(const String& ssid, const String& ip, bool invertOn);
 
 // Main app chrome
-void displayDrawHeader(int mode, bool settingsActive);
+void displayDrawHeader(int mode, bool settingsActive, int settingsPage,
+                       uint16_t used, uint16_t budget, bool demoMode);
 void displayClearContent();
 void displayStop();
-void displayDrawSettings(bool invertOn, bool colorSwapOn, bool demoOn);
+void displayClearAll(int mode);
+void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
+                             bool demoOn, int wakeMin, int sleepMin,
+                             uint8_t bgIdx, uint8_t textIdx, uint16_t budget,
+                             const String& lat, const String& lon);
+void displayDrawEditor(const String& title, const String& value);
+const char* displayEditorKeyLabel(int idx);  // 0..15, row-major
 
 // Thought views (draw inside the content area, below the header)
 void displayStartTyping(const String& text, const String& mood, uint32_t now,

@@ -42,10 +42,13 @@ Or join the AP from a phone and open `http://192.168.4.1`:
      signal strength/channel/lock; pick one, or type a hidden SSID manually.
      **rescan** link reloads the scan. Password field below.
    - **Groq API key**
-   - **Wake time** / **Sleep time** (default `08:00` / `23:00`)
+   - **Wake time** / **Sleep time** (ON/OFF window; default `08:00` / `23:00`)
    - **Thoughts per day** (default `75`, hard max `75`)
+   - **Latitude / Longitude** — US coordinates enable free **NWS active
+     weather alerts** in the character's context; leave blank to disable
    - **Timezone** — dropdown of common zones (plus custom if an old value
      isn't in the list)
+   - **Background colour** / **Text colour** dropdowns
    - **Demo mode** — offline, fast mock thoughts, no Groq calls
    - **Invert display colours**
    - **Swap red / blue colour order (RGB/BGR)** — fixes red/green/blue mix-ups
@@ -61,8 +64,9 @@ screen is asleep), or type `portal` in the serial monitor.
 **If WiFi fails to connect on boot**, the device automatically opens the setup
 portal again.
 
-> The default sleep window is 23:00–08:00. If you power it on at night it will
-> stay dark until wake time. Set wake and sleep to the same time for
+> The default sleep window is 23:00–08:00. Outside wake hours the device runs
+> a dimmed **sleep screensaver** with canned local messages — no Groq requests
+> are made and the quota is untouched. Set wake and sleep to the same time for
 > always-awake, or adjust to taste.
 
 Settings and memory live in NVS (internal flash), so they survive power loss
@@ -75,7 +79,9 @@ The top bar is always present during normal operation:
 
 - **◀ back** / **▶ forward** arrows cycle the display mode (persisted in NVS).
   Back also closes the settings screen.
-- Centre shows **MODE 1**, **MODE 2**, or **SETTINGS**.
+- Centre shows **MODE 1**, **MODE 2**, or **SET 1/3**…**SET 3/3**.
+- **Request counter** right of centre shows `used/budget` for the current UTC
+  day (turns amber at 80%, red at 100%); demo mode shows `DEMO`.
 - **Gear** on the right opens/closes the on-device settings screen.
 
 ### Mode 1 — Calm words
@@ -96,36 +102,72 @@ thought in the new mode; the next scheduled thought follows the same rhythm.
 
 ### On-device settings (header gear)
 
-Five touch rows:
+Three pages, with a split **BACK | NEXT** bar at the bottom:
 
+**Page 1 / 3**
 1. **INVERT DISPLAY** — ON/OFF (panel polarity)
 2. **COLOR SWAP** — ON/OFF (RGB↔BGR colour order fix)
 3. **DEMO MODE** — ON/OFF (offline mock thoughts)
 4. **OPEN AP SETTINGS** — starts the setup AP at any time; all web fields are
    available, and saving restarts back into normal operation
-5. **BACK** — close settings
+
+**Page 2 / 3**
+1. **WAKE TIME** — `<` / `>` adjust by 30 minutes
+2. **SLEEP TIME** — `<` / `>` adjust by 30 minutes
+3. **BG COLOR** — cycles BLACK / MIDNIGHT / FOREST / PLUM / CHARCOAL / DEEP TEAL
+4. **TEXT COLOR** — cycles MOOD (auto by mood) / WHITE / CYAN / GREEN / AMBER /
+   VIOLET / ROSE / RED
+
+**Page 3 / 3**
+1. **LATITUDE** — opens a numeric keypad editor
+2. **LONGITUDE** — opens a numeric keypad editor
+3. **REQUESTS/DAY** — `<` / `>` adjust by 5 (1–75)
+4. **REFRESH WEATHER** — forces an NWS alert refetch
+
+**BACK** goes to the previous page, or closes settings from page 1. **NEXT**
+cycles pages. The keypad has 0–9, `.`, `-`, DEL, CLR, CANCEL, OK and validates
+coordinates on OK (lat −90..90, lon −180..180).
 
 Short taps on the content area (below the header) are still counted as the
 faint "something touched the glass" sense; header/settings taps are UI only.
 
-## Rate limit
+## Rate limit / quota math
 
-Groq's free tier is **100 requests/day shared per key** across free models.
-The device caps itself at **75/day** (25 spare), persists the count, and
-reserves the request *before* sending so a reboot or crash can't exceed it.
-On a normal awake window (15h) 75 thoughts is roughly one every 12 minutes;
-the scheduler spreads `remaining requests / remaining awake time` so it
-adapts if you boot mid-day. A small ±8% jitter keeps it from feeling
-mechanical.
+Groq's free tier is **100 requests/day shared per key** across free models,
+and the daily allowance resets at **00:00 UTC**. Our local cap is **75/day**
+(25 spare), persisted in NVS. The persisted quota day key is the **UTC day
+number** (`epoch / 86400`), *not* local midnight — so changing timezone or the
+local wake/sleep window can never accidentally reset or shift the quota.
 
-Request size: roughly 1,000–1,300 prompt tokens + `max_completion_tokens: 320`
+The request is reserved (`dayCount++` + NVS save) **before** it is sent, so a
+reboot/crash can never exceed the cap. Scheduling spreads the remaining quota
+exactly over the awake time left in the current UTC day:
+
+```
+remaining        = budget - dayCount
+nextUtcMidnight  = (epoch / 86400 + 1) * 86400
+awakeSecLeft     = seconds of awake window in [now, nextUtcMidnight)
+interval         = awakeSecLeft / remaining    (±8% jitter, min 60s)
+```
+
+`awakeSecLeft` handles overnight windows (e.g. ON 10:00, OFF 02:00) and any
+UTC/local offset: it walks the interval in minute steps and counts only awake
+minutes, including the sleep gap if one falls before the next UTC midnight. If
+the quota is exhausted, the next check is scheduled just after UTC midnight.
+When the device is in its OFF/sleep window it runs the screensaver and sends
+nothing.
+
+Request size: roughly 1,000–1,400 prompt tokens + `max_completion_tokens: 320`
 with `openai/gpt-oss-20b` (`reasoning_effort: low`, `reasoning_format:
-hidden`). That's well under 8K TPM per request and ~110–130K tokens/day,
+hidden`). That's well under 8K TPM per request and ~110–140K tokens/day,
 inside the 200K TPD free limit. The schedule spaces requests far beyond
 10 RPM.
 
 Failures: network/other failures back off 5 min; HTTP 429 backs off 30 min;
 401/403 backs off 1 hour. Attempts still count toward the local 75 cap.
+
+NWS weather alert requests are **not** Groq requests and do not affect this
+quota; they are fetched at most every 30 minutes (retry 5 min after failure).
 
 ## How a thought is made
 
@@ -134,9 +176,12 @@ Each request carries a compact persistent memory (NVS):
 - birth timestamp, boot count, last-thought timestamp, total thoughts
 - last 5 thoughts (newest first)
 - current mood and up to 3 open "wonders"
-- today's date + request count
+- UTC day + request count
 - pending screen touches since the last thought
 
+The prompt includes the **full local date/time with year** and the **UTC
+time**. If GPS coordinates are set, it also gets its position on the outside
+map and the latest NWS line (active alerts summary, or "none right now").
 The prompt gives the character three fixed facts (it exists on a small device,
 has no direct access to the outside world, can communicate only by displaying
 words), a personality (curious, dryly funny, occasionally uneasy, quietly
@@ -158,7 +203,7 @@ THOUGHT: ...
 WONDER: ...
 ```
 
-`THOUGHT` is cleaned, stripped to ASCII, and hard-capped at 250 characters.
+`THOUGHT` is cleaned, stripped to ASCII, and hard-capped at 240 characters.
 `MOOD` drives the text colour and the RGB LED. `WONDER` is added to the
 persistent wonder list. If the model ignores the format, the reply is parsed
 best-effort and still shown.
@@ -168,14 +213,18 @@ best-effort and still shown.
 - Thinking pause with a blinking cursor, then one character at a time (about
   36–70 ms per letter, slower on punctuation and spaces) so it feels like
   typing/thinking.
-- Word-wrapped 24 chars × 11 lines at built-in font size 2 on black.
-- Text colour and RGB LED follow mood (curious cyan, amused amber, uneasy
-  orange-red, wistful violet, calm green).
+- Mode 1 word-wraps 24×10 at built-in font size 2 below the header (Mode 2
+  uses 50×9 at font size 1 under the robot).
+- The user picks **background colour** and **text colour** (TEXT COLOR = MOOD
+  keeps the old mood-driven palette; explicit colours override it). The RGB
+  LED still follows mood.
 - Backlight dims to ~27% 20 seconds after a thought finishes, full brightness
-  while typing, off during sleep.
-- Touch is a **sense**, not a control: short taps are counted silently and
-  surfaced in a later prompt as "something touched the glass of your screen N
-  times." A 3-second hold opens the setup portal.
+  while typing or in settings; the sleep screensaver uses a dimmed ~47% while
+  typing and ~22% when idle.
+- Touch is a **sense**, not a control: short content-area taps are counted
+  silently and surfaced in a later prompt as "something touched the glass of
+  your screen N times." Header/settings/editor taps are UI only. A 3-second hold
+  opens the setup portal.
 
 ## Serial commands (115200 baud)
 
@@ -227,5 +276,6 @@ best-effort and still shown.
 - `src/memory.cpp` — persistent character memory (NVS JSON)
 - `src/brain.cpp` — prompt builder, Groq HTTPS call, parser, mock thoughts
 - `src/display.cpp` — Arduino_GFX setup, typing animation, mood colours/LED
-- `src/touch_sense.cpp` — XPT2046 polling, tap counting, long-hold detect
-- `src/portal.cpp` — setup AP, captive DNS, web form, save & restart
+- `src/touch_sense.cpp` — XPT2046 polling, coordinates, tap/long-hold detect
+- `src/portal.cpp` — setup AP, WiFi scan, web form, save/skip/close
+- `src/weather.cpp` — NWS active weather alerts HTTPS client (free, no key)

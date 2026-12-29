@@ -15,9 +15,16 @@ struct Settings {
     bool invertDisplay = false;
     bool colorSwap = false;    // swap red/blue channel order (RGB <-> BGR)
     uint8_t mode = MODE_CALM;  // 1 = calm text, 2 = robot face
+    uint8_t bgColor = DEF_BG_COLOR;
+    uint8_t textColor = DEF_TEXT_COLOR;
+    String latitude;           // decimal degrees, empty = not set
+    String longitude;
 
     bool configured() const {
         return wifiSsid.length() > 0 || demoMode;
+    }
+    bool hasGps() const {
+        return latitude.length() > 0 && longitude.length() > 0;
     }
 };
 
@@ -26,7 +33,17 @@ void saveSettings(const Settings& s);
 
 // ---- time / schedule helpers ---------------------------------------------
 int parseHHMM(const String& s, int defMinutes);
+String formatHHMM(int minutes);
 bool isAwakeAt(time_t now, int wakeMin, int sleepMin);
 int secondsUntilSleep(time_t now, int wakeMin, int sleepMin);
-uint32_t dayKeyFor(time_t now);
+uint32_t awakeSecondsBetween(time_t start, time_t end, int wakeMin, int sleepMin);
+
+// Quota days are UTC days, regardless of the local timezone/schedule.
+uint32_t utcDayKey(time_t now);
+time_t nextUtcMidnight(time_t now);
+
 String formatLocalTime(time_t now);
+String formatUtcTime(time_t now);
+
+// Parses a decimal number and checks range (used for GPS coordinates).
+bool parseCoord(const String& s, float minVal, float maxVal, float& out);
