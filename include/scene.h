@@ -10,3 +10,4 @@ void sceneStop();
 bool sceneTypingActive();
 void sceneSetOneShot(bool on);
 bool sceneTakePlaybackDue();
+void sceneSetWeather(bool valid, const String& kind);

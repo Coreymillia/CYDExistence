@@ -65,6 +65,27 @@ public:
         _bus->endWrite();
     }
 
+    // Fast RGB565 blit for a small full-frame canvas (window sky).
+    void blitRGB565(int16_t x, int16_t y, const uint16_t* pixels, int16_t w,
+                    int16_t h) {
+        if (!pixels || w <= 0 || h <= 0 || w > SCREEN_W) return;
+        static uint32_t rowBuf[SCREEN_W / 2];
+        uint8_t* bytes = (uint8_t*)rowBuf;
+        _bus->beginWrite();
+        writeAddrWindow(x, y, w, h);
+        for (int16_t j = 0; j < h; j++) {
+            const uint16_t* row = pixels + (int32_t)j * w;
+            uint8_t* out = bytes;
+            for (int16_t i = 0; i < w; i++) {
+                uint16_t c = row[i];
+                *out++ = (uint8_t)(c >> 8);
+                *out++ = (uint8_t)(c & 0xFF);
+            }
+            _bus->writeBytes(bytes, (uint32_t)w * 2);
+        }
+        _bus->endWrite();
+    }
+
 private:
     bool colorSwap = false;
 };
@@ -614,6 +635,11 @@ void displaySetColorSwap(bool swap) {
 
 void displayBacklight(uint8_t level) {
     ledcWrite(BL_CH, level);
+}
+
+void displayBlitRGB565(int16_t x, int16_t y, const uint16_t* pixels,
+                       int16_t w, int16_t h) {
+    gfx->blitRGB565(x, y, pixels, w, h);
 }
 
 void displayLedOff() {
@@ -2756,6 +2782,7 @@ void displaySetWeatherData(bool valid, const String& headline,
     wxIconKind = iconKind;
     wxAlert = alertText;
     wxHasAlert = hasAlert;
+    sceneSetWeather(valid, iconKind);
     if (layoutMode == MODE_WEATHER && contentActive) {
         drawWeatherPanel();
     }
@@ -2873,6 +2900,7 @@ void displayStartTyping(const String& text, const String& mood, uint32_t now,
     contentActive = true;
 
     if (mode == MODE_SCENE) {
+        sceneSetWeather(wxValid, wxIconKind);
         sceneStart(text, mood, now, true, optTypewriter);
         return;
     }
@@ -3055,6 +3083,7 @@ void displayShowStatic(const String& text, const String& mood, int mode) {
     uint32_t now = millis();
 
     if (mode == MODE_SCENE) {
+        sceneSetWeather(wxValid, wxIconKind);
         sceneStart(text, mood, now, false, optTypewriter);
         return;
     }

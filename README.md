@@ -227,13 +227,36 @@ every **2–20 minutes**:
 All seven were rewritten for this project as time-based effects below the
 header, with no labels/debug text and no extra libraries.
 
-### Mode 6 — Window at Night (scene)
+### Mode 6 — Window scene
 A full-width 320×212 illustrated scene below the header: a dim room with a
-night window (twinkling stars, moon, hills, tiny distant lights), a desk, and
-a steaming mug. **Mote**, our little presence, sits on the desk — a rounded
-pebble-robot with a dark visor face, eyes and mouth in the current mood color,
-a pulsing antenna, breathing bob, periodic blinks, and a mouth that flaps
-while speaking.
+window, a desk, and a steaming mug. **Mote**, our little presence, sits on the
+desk — a rounded pebble-robot with a dark visor face, eyes and mouth in the
+current mood color, a pulsing antenna, breathing bob, periodic blinks, and a
+mouth that flaps while speaking.
+
+**Window sky syncs to local time of day and the current NWS forecast** (no
+extra requests; reuses the forecast Mode 4 already fetches):
+- **Time-of-day periods** (local clock): night 20:00–05:59, dawn 06:00–07:59,
+  day 08:00–17:59, dusk 18:00–19:59. Each has its own sky gradient, hill
+  colors, sun/moon position and star visibility. The period is rechecked every
+  15 s so the window changes naturally at boundaries. Before NTP sync it falls
+  back to clear night.
+- **Weather scenes** from NWS `iconKind`: clear (`sun`/`moon`), partly cloudy,
+  overcast, rain, snow, storm, fog and wind. Without GPS/forecast it falls back
+  to clear sky.
+- **Clear night:** twinkling stars, moon, hills, distant lights and an
+  occasional subtle shooting star (the original look). **Clear day:** blue
+  gradient, sun with gently pulsing rays, green hills. **Dawn/dusk:** warm
+  horizon gradient, low sun, dimmer stars. **Partly/wind:** drifting clipped
+  clouds (faster in wind). **Overcast/rain/snow:** muted period-matched sky,
+  cloud banks, and falling clipped rain streaks or drifting snowflakes (snow
+  also caps the hills). **Storm:** dark sky with rain and occasional brief
+  lightning. **Fog:** pale layered fog bands drifting across the hills.
+- All window animation is clipped inside the 148×66 glass and composed in an
+  off-screen RGB565 canvas (~19.5 KB heap) at a bounded ~220 ms cadence, then
+  blitted to the panel in a single pass so the sky does not tear/flicker while
+  drawing. Mullions are drawn over the composed frame; the room, desk, bubble
+  and header stay untouched.
 
 The latest thought is delivered in a cream speech bubble with a tail pointing
 at Mote: pop-in scale animation, then typewriter lettering (or instant text if
