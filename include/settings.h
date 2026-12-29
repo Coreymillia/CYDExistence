@@ -23,6 +23,7 @@ struct Settings {
     bool clock24h = false;
     bool clockSeconds = true;
     bool clockShowUtc = true;
+    uint8_t sleepStyle = 2;    // 0 canned, 1 visual, 2 mix
     String latitude;           // decimal degrees, empty = not set
     String longitude;
 

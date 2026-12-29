@@ -67,7 +67,7 @@
 #define SET_ROW_H    32
 #define SET_ROW_GAP  36
 #define SET_ROW_COUNT 5
-#define SETTINGS_PAGES 5
+#define SETTINGS_PAGES 6
 
 // Arrow hit zones inside an adjustable settings row (offsets from SET_ROW_X)
 #define SET_ARROW_LEFT_OFF  242
@@ -114,7 +114,8 @@
 #define MODE_ROBOT 2
 #define MODE_CLOCK 3
 #define MODE_WEATHER 4
-#define MODE_MAX   4
+#define MODE_SCREEN 5
+#define MODE_MAX   5
 
 // Setup portal
 #define PORTAL_IP "192.168.4.1"

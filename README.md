@@ -65,9 +65,11 @@ screen is asleep), or type `portal` in the serial monitor.
 portal again.
 
 > The default sleep window is 23:00–08:00. Outside wake hours the device runs
-> a dimmed **sleep screensaver** with canned local messages — no Groq requests
-> are made and the quota is untouched. Set wake and sleep to the same time for
-> always-awake, or adjust to taste.
+> a dimmed **sleep screensaver** with no Groq requests and no quota use. The
+> style is selectable in Settings → Page 6: **CANNED** (typed local thoughts,
+> the original behavior), **VISUAL** (calm visual savers), or **MIX** (calm
+> savers alternating with canned thoughts, default). Set wake and sleep to the
+> same time for always-awake.
 
 Settings and memory live in NVS (internal flash), so they survive power loss
 and reflashing (unless the NVS partition is erased). The Groq key is stored
@@ -83,11 +85,11 @@ The top bar is always present during normal operation:
   thoughts, stored in internal flash — no SD card needed). Inside the log:
   ◀ older, ▶ newer, X closes; each entry shows its local time, mood and full
   thought.
-- Centre shows **MODE 1**…**MODE 4**, or **SET 1/5**…**SET 5/5**.
+- Centre shows **MODE 1**…**MODE 5**, or **SET 1/6**…**SET 6/6**.
 - **Request counter** right of centre shows `used/budget` for the current UTC
   day (turns amber at 80%, red at 100%); demo mode shows `DEMO`.
 - **Sleep icon** — a small crescent moon appears between the label and counter
-  while the device is in its sleep window running canned screensaver messages.
+  while the device is in its sleep window (canned thoughts or visual savers).
 - **Gear** on the right opens/closes the on-device settings screen.
 
 ### Mode 1 — Calm words
@@ -147,46 +149,76 @@ failure) while awake and connected; NWS calls are free and do not count toward
 Groq. The forecast is also added to the character's prompt context alongside
 alerts and position.
 
+### Mode 5 — Screensaver gallery
+A pure screensaver mode using the content area below the header (320×212),
+with the header kept alive (mode label, counter, sleep icon, gear/history).
+It randomly cycles through seven locally drawn savers, advancing automatically
+every **2–20 minutes**:
+
+- **DEEP STARS** — slow parallax starfield with occasional shooting star.
+- **GALAXY** — rotating spiral galaxy with core glow.
+- **SONAR** — green radar sweep with pulsing contacts.
+- **SPOTLIGHT** — warm moving spotlight over dim objects.
+- **GEARS** — slow interlocking mechanical gears.
+- **WORMHOLE** — rotating ring tunnel.
+- **TOASTERS** — classic flying toasters.
+
+All seven were rewritten for this project as time-based, 20 fps effects that
+only draw below the header, with no labels/debug text and no extra libraries.
+Thoughts keep generating and saving in the background while Mode 5 is shown;
+switching back to Modes 1–4 shows the latest thought.
+
+### Sleep screensavers
+The sleep window can run only the calm subset (**DEEP STARS, GALAXY, SONAR,
+SPOTLIGHT, GEARS**) at dimmed backlight, rotate them every 2–20 minutes, or use
+CANNED/MIX as described in **Page 6** below. Sleep visuals never consume Groq
+requests and weather/forecast fetching continues.
+
 Switching modes while a thought is on screen immediately re-renders that
 thought in the new mode; the next scheduled thought follows the same rhythm.
 
 ### On-device settings (header gear)
 
-Five pages, with a split **BACK | NEXT** bar at the bottom:
+Six pages, with a split **BACK | NEXT** bar at the bottom:
 
-**Page 1 / 5**
+**Page 1 / 6**
 1. **INVERT DISPLAY** — ON/OFF (panel polarity)
 2. **COLOR SWAP** — ON/OFF (RGB↔BGR colour order fix)
 3. **DEMO MODE** — ON/OFF (offline mock thoughts)
 4. **OPEN AP SETTINGS** — starts the setup AP at any time; all web fields are
    available, and saving restarts back into normal operation
 
-**Page 2 / 5**
+**Page 2 / 6**
 1. **WAKE TIME** — `<` / `>` adjust by 30 minutes
 2. **SLEEP TIME** — `<` / `>` adjust by 30 minutes
 3. **BG COLOR** — cycles BLACK / MIDNIGHT / FOREST / PLUM / CHARCOAL / DEEP TEAL
 4. **TEXT COLOR** — cycles MOOD (auto by mood) / WHITE / CYAN / GREEN / AMBER /
    VIOLET / ROSE / RED
 
-**Page 3 / 5**
+**Page 3 / 6**
 1. **LATITUDE** — opens a numeric keypad editor
 2. **LONGITUDE** — opens a numeric keypad editor
 3. **REQUESTS/DAY** — `<` / `>` adjust by 5 (1–75)
 4. **REFRESH WEATHER** — forces an NWS alert + forecast refetch
 
-**Page 4 / 5**
+**Page 4 / 6**
 1. **TYPEWRITER** — ON/OFF (typing animation in both modes)
 2. **SUBTLE EFFECTS** — ON/OFF (Mode 1 idle effects + Mode 2 glitch event)
 3. **SCROLL SPEED** — `<` / `>` cycles SLOW (10 px/s) / NORMAL (16 px/s) /
    FAST (26 px/s) for Mode 2 long-thought scrolling
 4. **HISTORY LOG** — opens the saved message viewer
 
-**Page 5 / 5**
+**Page 5 / 6**
 1. **TIMEZONE** — `<` / `>` cycles EASTERN / CENTRAL / MOUNTAIN / ARIZONA /
    PACIFIC / ALASKA / HAWAII / UTC
 2. **24-HOUR CLOCK** — ON/OFF
 3. **CLOCK SECONDS** — ON/OFF
 4. **SHOW UTC CLOCK** — ON/OFF
+
+**Page 6 / 6**
+1. **SLEEP SCREEN** — `<` / `>` cycles **CANNED** (typed sleep thoughts),
+   **VISUAL** (calm savers below the header), or **MIX** (alternating savers
+   and occasional canned thoughts; default).
 
 **BACK** goes to the previous page, or closes settings from page 1. **NEXT**
 cycles pages. The keypad has 0–9, `.`, `-`, DEL, CLR, CANCEL, OK and validates

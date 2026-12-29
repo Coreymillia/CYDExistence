@@ -1,6 +1,10 @@
 #pragma once
 #include <Arduino.h>
 
+class Arduino_GFX;
+Arduino_GFX* displayGetGfx();
+const char* displaySleepStyleName(uint8_t idx);
+
 void displayBegin(bool invert, bool colorSwap);
 void displaySetInvert(bool invert);
 void displaySetColorSwap(bool swap);
@@ -40,7 +44,7 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                              bool typewriterOn, bool effectsOn,
                              uint8_t scrollSpeed, const String& tzLabel,
                              bool clock24h, bool clockSeconds,
-                             bool clockShowUtc);
+                             bool clockShowUtc, uint8_t sleepStyle);
 void displayDrawEditor(const String& title, const String& value);
 const char* displayEditorKeyLabel(int idx);  // 0..15, row-major
 void displayDrawHistory(const String& text, const String& mood,

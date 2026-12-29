@@ -11,6 +11,7 @@
 #include "portal.h"
 #include "weather.h"
 #include "history.h"
+#include "screensaver.h"
 
 static Settings settings;
 static Memory mem;
@@ -184,6 +185,63 @@ static String formatHistoryTime(uint32_t ep) {
     return String(buf);
 }
 
+// ---- active screensaver / sleep screensaver state -------------------------
+static int activeSaver = -1;
+static uint32_t saverStartMs = 0;
+static uint32_t saverLastDrawMs = 0;
+static bool saverResetPending = true;
+static uint32_t saverNextAdvanceAt = 0;
+static uint32_t sleepPhaseUntil = 0;
+static bool sleepVisualActive = false;
+static bool sleepOverlayWasOpen = false;
+static bool sleepReinitNeeded = true;
+static uint8_t activeSleepStyle = 255;
+static int lastMode5Saver = -1;
+static int lastSleepSaver = -1;
+
+static uint32_t randomSaverIntervalMs() {
+    return (2UL + (esp_random() % 19UL)) * 60000UL;  // 2..20 minutes
+}
+
+static int pickSaver(bool calmOnly, int avoid) {
+    int n = calmOnly ? 5 : saverCount();
+    int idx = (int)(esp_random() % (uint32_t)n);
+    if (n > 1) {
+        for (int tries = 0; tries < 8 && idx == avoid; tries++)
+            idx = (int)(esp_random() % (uint32_t)n);
+        if (idx == avoid) idx = (idx + 1) % n;
+    }
+    return idx;
+}
+
+static void startSaver(int id, uint32_t now) {
+    activeSaver = id;
+    saverStartMs = now;
+    saverLastDrawMs = 0;
+    saverResetPending = true;
+}
+
+static void stopSaver() {
+    activeSaver = -1;
+    saverResetPending = false;
+}
+
+static void updateSaver(uint32_t now) {
+    if (activeSaver < 0) return;
+    if (saverLastDrawMs != 0 && now - saverLastDrawMs < 50) return;
+    saverLastDrawMs = now;
+    bool reset = saverResetPending;
+    saverResetPending = false;
+    saverDraw(activeSaver, now - saverStartMs, reset);
+}
+
+static void startMode5Saver(uint32_t now) {
+    int s = pickSaver(false, lastMode5Saver);
+    lastMode5Saver = s;
+    startSaver(s, now);
+    saverNextAdvanceAt = now + randomSaverIntervalMs();
+}
+
 static void renderHistory() {
     int count = historyCount();
     if (count <= 0) {
@@ -215,8 +273,16 @@ static void renderMain() {
                                 settings.longitude, settings.typewriter,
                                 settings.effects, settings.scrollSpeed, tzLabel,
                                 settings.clock24h, settings.clockSeconds,
-                                settings.clockShowUtc);
+                                settings.clockShowUtc, settings.sleepStyle);
+    } else if (currentMode == MODE_SCREEN) {
+        stopSaver();
+        refreshHeader();
+        displayClearContent();
+        uint32_t now = millis();
+        startMode5Saver(now);
+        updateSaver(now);
     } else {
+        stopSaver();
         refreshHeader();
         if (haveThought) {
             displayShowStatic(lastThoughtText, lastThoughtMood, currentMode);
@@ -506,7 +572,7 @@ static bool handleUiTap(int x, int y) {
                     renderHistory();
                     return true;
             }
-        } else {  // page 5: timezone / clock options
+        } else if (settingsPage == 4) {  // page 5: timezone / clock options
             switch (row) {
                 case 0: {
                     int n = timezoneCount();
@@ -540,6 +606,15 @@ static bool handleUiTap(int x, int y) {
                     displaySetClock(settings.clock24h, settings.clockSeconds,
                                     settings.clockShowUtc);
                     break;
+            }
+        } else {  // page 6: sleep screen style
+            if (row == 0) {
+                int idx = settings.sleepStyle;
+                if (rightArrow) idx = (idx + 1) % 3;
+                else if (leftArrow) idx = (idx + 2) % 3;
+                settings.sleepStyle = (uint8_t)idx;
+                saveSettings(settings);
+                if (asleep) sleepReinitNeeded = true;
             }
         }
         renderMain();
@@ -668,7 +743,7 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
         lastThoughtMood = r.mood;
         haveThought = true;
         historyAdd(r.thought, r.mood, t > 0 ? (uint32_t)t : 0);
-        if (!settingsOpen && !historyOpen) {
+        if (!settingsOpen && !historyOpen && currentMode != MODE_SCREEN) {
             displayStartTyping(r.thought, r.mood, nowMs, currentMode);
         }
         displayMoodLed(r.mood);
@@ -1043,46 +1118,130 @@ void loop() {
                        (int32_t)(wakeOverrideUntil - nowMs) > 0;
 
     if (!activeAwake) {
-        // Sleep screensaver: canned messages, no Groq requests, dimmed screen
+        bool overlay = settingsOpen || editorOpen || historyOpen;
         if (!asleep) {
             asleep = true;
             displayStop();
+            stopSaver();
             haveThought = false;
             displayLedOff();
-            if (!editorOpen && !historyOpen) renderMain();
-            setBacklight(90);
-            nextCannedAt = nowMs + 2500UL;
+            sleepVisualActive = false;
+            activeSleepStyle = 255;
+            sleepReinitNeeded = true;
+            sleepOverlayWasOpen = overlay;
+            nextCannedAt = 0;
+            if (settingsOpen) refreshHeader();
             Serial.println("[sleep] screensaver on (no Groq requests)");
         }
-        // Weather is NWS-only (not Groq) and should keep updating even while
-        // the sleep screensaver is running.
+        // Weather is NWS-only and keeps updating during sleep.
         maybeFetchWeather(nowMs);
-        if (!settingsOpen && !editorOpen && !historyOpen &&
-            !displayTypingActive() && nowMs >= nextCannedAt) {
+        if (overlay) {
+            sleepOverlayWasOpen = true;
+            setBacklight(255);
+            delay(8);
+            return;
+        }
+        if (sleepOverlayWasOpen) {
+            sleepOverlayWasOpen = false;
+            sleepReinitNeeded = true;
+        }
+        if (activeSleepStyle != settings.sleepStyle) sleepReinitNeeded = true;
+        if (sleepReinitNeeded) {
+            stopSaver();
+            displayStop();
+            displayLedOff();
+            haveThought = false;
+            activeSleepStyle = settings.sleepStyle;
+            displayDrawHeader(currentMode, false, settingsPage, mem.dayCount,
+                              settings.dailyBudget, settings.demoMode, true);
+            displayClearContent();
+            sleepReinitNeeded = false;
+            nextCannedAt = 0;
+            if (activeSleepStyle == 0) {
+                sleepVisualActive = false;
+                nextCannedAt = nowMs + 2500UL;
+            } else {
+                sleepVisualActive = true;
+                int s = pickSaver(true, lastSleepSaver);
+                lastSleepSaver = s;
+                startSaver(s, nowMs);
+                updateSaver(nowMs);
+                uint32_t dur = (activeSleepStyle == 1)
+                                   ? randomSaverIntervalMs()
+                                   : (2UL + (esp_random() % 9UL)) * 60000UL;
+                sleepPhaseUntil = nowMs + dur;
+            }
+        }
+        if (sleepVisualActive) {
+            if (nowMs >= sleepPhaseUntil) {
+                if (activeSleepStyle == 2) {
+                    // MIX -> canned phase
+                    stopSaver();
+                    sleepVisualActive = false;
+                    displayStop();
+                    displayDrawHeader(currentMode, false, settingsPage,
+                                      mem.dayCount, settings.dailyBudget,
+                                      settings.demoMode, true);
+                    displayClearContent();
+                    nextCannedAt = nowMs + 1500UL;
+                    sleepPhaseUntil = nowMs + 90000UL + (esp_random() % 90000UL);
+                } else {
+                    int s = pickSaver(true, lastSleepSaver);
+                    lastSleepSaver = s;
+                    startSaver(s, nowMs);
+                    sleepPhaseUntil = nowMs + randomSaverIntervalMs();
+                }
+            }
+            if (sleepVisualActive) {
+                updateSaver(nowMs);
+                setBacklight(80);
+                delay(8);
+                return;
+            }
+        }
+        // Canned phase (CANNED style or MIX canned segment)
+        if (activeSleepStyle == 2 && nowMs >= sleepPhaseUntil) {
+            displayStop();
+            stopSaver();
+            displayDrawHeader(currentMode, false, settingsPage, mem.dayCount,
+                              settings.dailyBudget, settings.demoMode, true);
+            displayClearContent();
+            int s = pickSaver(true, lastSleepSaver);
+            lastSleepSaver = s;
+            startSaver(s, nowMs);
+            updateSaver(nowMs);
+            sleepVisualActive = true;
+            sleepPhaseUntil = nowMs + (2UL + (esp_random() % 9UL)) * 60000UL;
+            setBacklight(80);
+            delay(8);
+            return;
+        }
+        if (!displayTypingActive() && nowMs >= nextCannedAt) {
             String text, mood;
             getSleepCanned(sleepCannedIndex, text, mood);
             sleepCannedIndex = (sleepCannedIndex + 1) % sleepCannedCount();
             lastThoughtText = text;
             lastThoughtMood = mood;
             haveThought = true;
-            displayStartTyping(text, mood, nowMs, currentMode);
+            int cannedMode = (currentMode == MODE_SCREEN) ? MODE_CALM : currentMode;
+            displayStartTyping(text, mood, nowMs, cannedMode);
             displayMoodLed(mood);
             lastThoughtShownAt = nowMs;
             nextCannedAt = nowMs + 55000UL + (esp_random() % 45000UL);
             Serial.println("[sleep] canned message");
         }
         if (!editorOpen) displayUpdate(nowMs);
-        uint8_t desired;
-        if (settingsOpen || editorOpen || historyOpen) desired = 255;
-        else if (displayTypingActive()) desired = 120;
-        else desired = 55;
-        setBacklight(desired);
+        setBacklight(displayTypingActive() ? 120 : 55);
         delay(8);
         return;
     }
 
     if (asleep) {
         asleep = false;
+        stopSaver();
+        sleepVisualActive = false;
+        sleepReinitNeeded = true;
+        activeSleepStyle = 255;
         displayStop();
         haveThought = false;
         displayLedOff();
@@ -1096,11 +1255,25 @@ void loop() {
     // ---- NWS weather alerts (not Groq; free NWS endpoint) -------------------
     maybeFetchWeather(nowMs);
 
+    // ---- Mode 5 screensaver (auto-advance every 2-20 minutes) ---------------
+    if (currentMode == MODE_SCREEN && !settingsOpen && !editorOpen &&
+        !historyOpen) {
+        if (nowMs >= saverNextAdvanceAt) {
+            int s = pickSaver(false, lastMode5Saver);
+            lastMode5Saver = s;
+            startSaver(s, nowMs);
+            saverNextAdvanceAt = nowMs + randomSaverIntervalMs();
+        }
+        updateSaver(nowMs);
+    }
+
     // ---- display animation + backlight --------------------------------------
     displayUpdate(nowMs);
     uint8_t desired;
     if (settingsOpen || editorOpen || historyOpen || displayTypingActive()) {
         desired = 255;
+    } else if (currentMode == MODE_SCREEN) {
+        desired = 220;
     } else if (nowMs - lastThoughtShownAt < 20000UL) {
         desired = 255;
     } else {

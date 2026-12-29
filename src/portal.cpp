@@ -243,6 +243,16 @@ static String pageForm(const Settings& cur) {
          (cur.colorSwap ? "checked" : "") +
          "> Swap red / blue colour order (fix BGR/RGB panels)</label>";
 
+    h += "<label>Sleep screen style</label><select name='sleepstyle'>";
+    for (int i = 0; i < 3; i++) {
+        h += "<option value='" + String(i) + "'";
+        if (cur.sleepStyle == i) h += " selected";
+        h += ">" + String(displaySleepStyleName(i)) + "</option>";
+    }
+    h += "</select>";
+    h += "<div class='hint'>CANNED = typed sleep thoughts; VISUAL = calm "
+         "screensavers; MIX = both alternating.</div>";
+
     h += "<button type='submit'>Save &amp; restart</button>";
     h += "<button type='submit' class='secondary' formaction='/skip' "
          "formmethod='post'>Skip AP / use demo mode</button>";
@@ -289,6 +299,9 @@ static Settings settingsFromForm(const Settings& base, bool forceDemo) {
         float f;
         if (parseCoord(v, -180.0f, 180.0f, f)) s.longitude = v;
         else s.longitude = "";
+    }
+    if (server.hasArg("sleepstyle")) {
+        s.sleepStyle = (uint8_t)constrain(server.arg("sleepstyle").toInt(), 0, 2);
     }
     s.demoMode = forceDemo ? true : server.hasArg("demo");
     s.invertDisplay = server.hasArg("invert");

@@ -32,6 +32,7 @@ Settings loadSettings() {
     s.clock24h = p.getBool("clk24", false);
     s.clockSeconds = p.getBool("clksec", true);
     s.clockShowUtc = p.getBool("clkutc", true);
+    s.sleepStyle = p.getUChar("sleepst", 2);
     s.latitude = p.getString("lat", "");
     s.longitude = p.getString("lon", "");
     p.end();
@@ -40,6 +41,7 @@ Settings loadSettings() {
     if (s.bgColor >= 6) s.bgColor = DEF_BG_COLOR;
     if (s.textColor >= 8) s.textColor = DEF_TEXT_COLOR;
     if (s.scrollSpeed > 2) s.scrollSpeed = 1;
+    if (s.sleepStyle > 2) s.sleepStyle = 2;
     if (s.dailyBudget < 1) s.dailyBudget = 1;
     if (s.dailyBudget > MAX_BUDGET) s.dailyBudget = MAX_BUDGET;
     if (parseHHMM(s.wakeTime, -1) < 0) s.wakeTime = DEF_WAKE;
@@ -75,6 +77,7 @@ void saveSettings(const Settings& s) {
     p.putBool("clk24", s.clock24h);
     p.putBool("clksec", s.clockSeconds);
     p.putBool("clkutc", s.clockShowUtc);
+    p.putUChar("sleepst", s.sleepStyle);
     p.putString("lat", s.latitude);
     p.putString("lon", s.longitude);
     p.end();

@@ -160,6 +160,15 @@ const char* displayScrollSpeedName(uint8_t idx) {
     return SCROLL_SPEED_NAMES[idx < 3 ? idx : 1];
 }
 
+const char* displaySleepStyleName(uint8_t idx) {
+    static const char* NAMES[3] = {"CANNED", "VISUAL", "MIX"};
+    return NAMES[idx < 3 ? idx : 2];
+}
+
+Arduino_GFX* displayGetGfx() {
+    return gfx;
+}
+
 uint8_t displayBgCount() { return BG_COUNT; }
 uint8_t displayTextCount() { return TEXT_COUNT; }
 const char* displayBgName(uint8_t idx) {
@@ -668,7 +677,7 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                              bool typewriterOn, bool effectsOn,
                              uint8_t scrollSpeed, const String& tzLabel,
                              bool clock24On, bool clockSecOn,
-                             bool clockUtcOn) {
+                             bool clockUtcOn, uint8_t sleepStyle) {
     displayStop();
     gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
 
@@ -711,7 +720,7 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
         drawAdjustRow(SET_ROW_Y + 2 * SET_ROW_GAP, "SCROLL SPEED",
                       String(displayScrollSpeedName(scrollSpeed)), false);
         drawActionRow(SET_ROW_Y + 3 * SET_ROW_GAP, "HISTORY LOG", String(">"));
-    } else {
+    } else if (page == 4) {
         drawAdjustRow(SET_ROW_Y + 0 * SET_ROW_GAP, "TIMEZONE", tzLabel, false);
         drawButtonBox(SET_ROW_X, SET_ROW_Y + 1 * SET_ROW_GAP, SET_ROW_W,
                       SET_ROW_H, "24-HOUR CLOCK", clock24On ? "ON" : "OFF",
@@ -722,6 +731,20 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
         drawButtonBox(SET_ROW_X, SET_ROW_Y + 3 * SET_ROW_GAP, SET_ROW_W,
                       SET_ROW_H, "SHOW UTC CLOCK", clockUtcOn ? "ON" : "OFF",
                       false, clockUtcOn);
+    } else {
+        drawAdjustRow(SET_ROW_Y + 0 * SET_ROW_GAP, "SLEEP SCREEN",
+                      String(displaySleepStyleName(sleepStyle)), false);
+        gfx->setTextSize(1);
+        gfx->setTextColor(BTN_BORDER);
+        gfx->setCursor(14, 76);
+        gfx->print("CANNED: typed sleep thoughts");
+        gfx->setCursor(14, 90);
+        gfx->print("VISUAL: calm screensavers");
+        gfx->setCursor(14, 104);
+        gfx->print("MIX: both, alternating");
+        gfx->setCursor(14, 120);
+        gfx->print("Mode 5 auto-advances every 2-20 min.");
+        gfx->setTextSize(2);
     }
     drawSettingsBottomBar();
 }
