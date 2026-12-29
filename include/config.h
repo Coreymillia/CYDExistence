@@ -45,7 +45,7 @@
 
 // NWS active weather alerts (free, no API key, US only)
 #define NWS_ENDPOINT "https://api.weather.gov/alerts/active?point="
-#define WEATHER_REFRESH_MS (30UL * 60UL * 1000UL)
+#define WEATHER_REFRESH_MS (20UL * 60UL * 1000UL)
 #define WEATHER_RETRY_MS   (5UL * 60UL * 1000UL)
 
 // ---- touch calibration (same raw range as the working Cosmic project) ------
@@ -67,7 +67,7 @@
 #define SET_ROW_H    32
 #define SET_ROW_GAP  36
 #define SET_ROW_COUNT 5
-#define SETTINGS_PAGES 4
+#define SETTINGS_PAGES 5
 
 // Arrow hit zones inside an adjustable settings row (offsets from SET_ROW_X)
 #define SET_ARROW_LEFT_OFF  242
@@ -113,7 +113,8 @@
 #define MODE_CALM  1
 #define MODE_ROBOT 2
 #define MODE_CLOCK 3
-#define MODE_MAX   3
+#define MODE_WEATHER 4
+#define MODE_MAX   4
 
 // Setup portal
 #define PORTAL_IP "192.168.4.1"

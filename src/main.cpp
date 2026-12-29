@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <time.h>
+#include <stdlib.h>
 #include "config.h"
 #include "settings.h"
 #include "memory.h"
@@ -49,9 +50,86 @@ static bool haveThought = false;
 // ---- weather (NWS) state ---------------------------------------------------
 static String weatherLine;
 static bool weatherValid = false;
+static String weatherAlertSummary;
+static bool weatherHasAlerts = false;
 static uint32_t weatherFetchedAt = 0;
 static uint32_t weatherLastAttempt = 0;
 static bool weatherAttempted = false;
+
+static ForecastResult forecast;
+static bool forecastValid = false;
+static uint32_t forecastFetchedAt = 0;
+static uint32_t forecastLastAttempt = 0;
+static bool forecastAttempted = false;
+
+static void refreshWeatherPanel() {
+    if (!settings.hasGps()) {
+        displaySetWeatherData(false, "WEATHER", "Set GPS in settings", "", "",
+                              "", "", false);
+        return;
+    }
+    if (!forecastValid) {
+        displaySetWeatherData(false, "WEATHER", "Fetching forecast...", "", "",
+                              "", weatherAlertSummary, weatherHasAlerts);
+        return;
+    }
+    String head = forecast.periodName + " " + forecast.temp;
+    head.toUpperCase();
+    if (head.length() > 20) head = head.substring(0, 20);
+    String det = forecast.shortForecast;
+    det.toUpperCase();
+    if (det.length() > 40) det = det.substring(0, 40);
+    String wind = forecast.wind.length() ? ("WIND " + forecast.wind) : "";
+    wind.toUpperCase();
+    if (wind.length() > 40) wind = wind.substring(0, 40);
+    String nxt;
+    if (forecast.nextName.length()) {
+        nxt = forecast.nextName + ": " + forecast.nextShort + " " + forecast.nextTemp;
+        nxt.toUpperCase();
+        if (nxt.length() > 50) nxt = nxt.substring(0, 50);
+    }
+    displaySetWeatherData(true, head, det, wind, nxt, forecast.iconKind,
+                          weatherHasAlerts ? weatherAlertSummary : "",
+                          weatherHasAlerts);
+}
+
+static void rebuildWeatherPrompt() {
+    String s;
+    if (weatherValid) {
+        if (weatherHasAlerts)
+            s = "Active weather alerts near that position: " +
+                weatherAlertSummary + ".";
+        else
+            s = "Active weather alerts near that position: none right now.";
+    }
+    if (forecastValid) {
+        String f = "Forecast near that position: " + forecast.periodName +
+                   ": " + forecast.shortForecast + ", " + forecast.temp;
+        if (forecast.nextName.length())
+            f += "; " + forecast.nextName + ": " + forecast.nextShort + ", " +
+                 forecast.nextTemp;
+        f += ".";
+        if (s.length()) s += " ";
+        s += f;
+    }
+    weatherLine = s;
+}
+
+static void resetWeatherState() {
+    weatherValid = false;
+    weatherAttempted = false;
+    weatherLastAttempt = 0;
+    weatherFetchedAt = 0;
+    weatherAlertSummary = "";
+    weatherHasAlerts = false;
+    forecastValid = false;
+    forecastAttempted = false;
+    forecastLastAttempt = 0;
+    forecastFetchedAt = 0;
+    forecast = ForecastResult();
+    weatherLine = "";
+    refreshWeatherPanel();
+}
 
 static String serialBuf;
 
@@ -124,12 +202,16 @@ static void renderMain() {
     if (editorOpen || historyOpen) return;
     if (settingsOpen) {
         refreshHeader();
+        String tzLabel =
+            String(timezoneName(timezoneIndexFromPosix(settings.tz)));
         displayDrawSettingsPage(settingsPage, settings.invertDisplay,
                                 settings.colorSwap, settings.demoMode, wakeMin,
                                 sleepMin, settings.bgColor, settings.textColor,
                                 settings.dailyBudget, settings.latitude,
                                 settings.longitude, settings.typewriter,
-                                settings.effects, settings.scrollSpeed);
+                                settings.effects, settings.scrollSpeed, tzLabel,
+                                settings.clock24h, settings.clockSeconds,
+                                settings.clockShowUtc);
     } else {
         refreshHeader();
         if (haveThought) {
@@ -155,13 +237,14 @@ static void applyPortalResult() {
     displaySetInvert(settings.invertDisplay);
     displaySetColorSwap(settings.colorSwap);
     displaySetColors(settings.bgColor, settings.textColor);
+    displaySetClock(settings.clock24h, settings.clockSeconds,
+                    settings.clockShowUtc);
+    setenv("TZ", settings.tz.c_str(), 1);
+    tzset();
     wakeMin = parseHHMM(settings.wakeTime, 8 * 60);
     sleepMin = parseHHMM(settings.sleepTime, 23 * 60);
     lastWifiTry = 0;
-    weatherValid = false;
-    weatherAttempted = false;
-    weatherLastAttempt = 0;
-    weatherLine = "";
+    resetWeatherState();
 }
 
 static void openEditor(int which) {
@@ -200,10 +283,7 @@ static bool handleEditorTap(int x, int y) {
             if (editorMode == 0) settings.latitude = editorValue;
             else settings.longitude = editorValue;
             saveSettings(settings);
-            weatherValid = false;
-            weatherAttempted = false;
-            weatherLastAttempt = 0;
-            weatherLine = "";
+            resetWeatherState();
             editorOpen = false;
             renderMain();
             Serial.printf("[gps] %s, %s\n", settings.latitude.c_str(),
@@ -384,10 +464,12 @@ static bool handleUiTap(int x, int y) {
                 case 3:
                     weatherAttempted = false;
                     weatherLastAttempt = 0;
+                    forecastAttempted = false;
+                    forecastLastAttempt = 0;
                     Serial.println("[weather] refresh requested");
                     break;
             }
-        } else {  // page 4: display options
+        } else if (settingsPage == 3) {  // page 4: display options
             switch (row) {
                 case 0:
                     settings.typewriter = !settings.typewriter;
@@ -419,6 +501,41 @@ static bool handleUiTap(int x, int y) {
                     historyIndex = 0;
                     renderHistory();
                     return true;
+            }
+        } else {  // page 5: timezone / clock options
+            switch (row) {
+                case 0: {
+                    int n = timezoneCount();
+                    int idx = timezoneIndexFromPosix(settings.tz);
+                    if (rightArrow) idx = (idx + 1) % n;
+                    else if (leftArrow) idx = (idx + n - 1) % n;
+                    settings.tz = timezonePosix(idx);
+                    saveSettings(settings);
+                    setenv("TZ", settings.tz.c_str(), 1);
+                    tzset();
+                    configTzTime(settings.tz.c_str(), "pool.ntp.org",
+                                 "time.google.com", "time.cloudflare.com");
+                    lastNtpTry = millis();
+                    break;
+                }
+                case 1:
+                    settings.clock24h = !settings.clock24h;
+                    saveSettings(settings);
+                    displaySetClock(settings.clock24h, settings.clockSeconds,
+                                    settings.clockShowUtc);
+                    break;
+                case 2:
+                    settings.clockSeconds = !settings.clockSeconds;
+                    saveSettings(settings);
+                    displaySetClock(settings.clock24h, settings.clockSeconds,
+                                    settings.clockShowUtc);
+                    break;
+                case 3:
+                    settings.clockShowUtc = !settings.clockShowUtc;
+                    saveSettings(settings);
+                    displaySetClock(settings.clock24h, settings.clockSeconds,
+                                    settings.clockShowUtc);
+                    break;
             }
         }
         renderMain();
@@ -574,30 +691,54 @@ static void maybeFetchWeather(uint32_t nowMs) {
     if (!settings.hasGps()) return;
     if (WiFi.status() != WL_CONNECTED) return;
     if (settingsOpen || editorOpen || displayTypingActive()) return;
-    bool due = false;
-    if (!weatherAttempted) due = true;
-    else if (weatherValid && nowMs - weatherFetchedAt > WEATHER_REFRESH_MS) due = true;
-    else if (!weatherValid && nowMs - weatherLastAttempt > WEATHER_RETRY_MS) due = true;
-    if (!due) return;
 
-    weatherAttempted = true;
-    weatherLastAttempt = nowMs;
-    WeatherResult wr = weatherFetch(settings);
-    if (wr.ok) {
-        weatherValid = true;
-        weatherFetchedAt = nowMs;
-        if (wr.hasAlerts) {
-            weatherLine = "Active weather alerts near that position: " +
-                          wr.summary + ".";
+    bool alertsDue = false, forecastDue = false;
+    if (!weatherAttempted) alertsDue = true;
+    else if (weatherValid && nowMs - weatherFetchedAt > WEATHER_REFRESH_MS) alertsDue = true;
+    else if (!weatherValid && nowMs - weatherLastAttempt > WEATHER_RETRY_MS) alertsDue = true;
+    if (!forecastAttempted) forecastDue = true;
+    else if (forecastValid && nowMs - forecastFetchedAt > WEATHER_REFRESH_MS) forecastDue = true;
+    else if (!forecastValid && nowMs - forecastLastAttempt > WEATHER_RETRY_MS) forecastDue = true;
+    if (!alertsDue && !forecastDue) return;
+
+    if (alertsDue) {
+        weatherAttempted = true;
+        weatherLastAttempt = nowMs;
+        WeatherResult wr = weatherFetch(settings);
+        if (wr.ok) {
+            weatherValid = true;
+            weatherFetchedAt = nowMs;
+            weatherHasAlerts = wr.hasAlerts;
+            weatherAlertSummary = wr.summary;
+            Serial.printf("[alerts] %s\n",
+                          wr.hasAlerts ? wr.summary.c_str() : "none");
         } else {
-            weatherLine = "Active weather alerts near that position: none right now.";
+            weatherValid = false;
+            weatherHasAlerts = false;
+            weatherAlertSummary = "";
+            Serial.printf("[alerts] failed: %s\n", wr.error.c_str());
         }
-        Serial.printf("[weather] %s\n", weatherLine.c_str());
-    } else {
-        weatherValid = false;
-        weatherLine = "";
-        Serial.printf("[weather] failed: %s\n", wr.error.c_str());
     }
+
+    if (forecastDue) {
+        forecastAttempted = true;
+        forecastLastAttempt = nowMs;
+        ForecastResult fr = weatherFetchForecast(settings);
+        if (fr.ok) {
+            forecast = fr;
+            forecastValid = true;
+            forecastFetchedAt = nowMs;
+            Serial.printf("[forecast] %s %s %s\n",
+                          fr.periodName.c_str(), fr.shortForecast.c_str(),
+                          fr.temp.c_str());
+        } else {
+            forecastValid = false;
+            Serial.printf("[forecast] failed: %s\n", fr.error.c_str());
+        }
+    }
+
+    rebuildWeatherPrompt();
+    refreshWeatherPanel();
 }
 
 static void printStatus(uint32_t nowMs) {
@@ -748,6 +889,10 @@ void setup() {
     displaySetColors(settings.bgColor, settings.textColor);
     displaySetOptions(settings.typewriter, settings.effects,
                       settings.scrollSpeed);
+    displaySetClock(settings.clock24h, settings.clockSeconds,
+                    settings.clockShowUtc);
+    setenv("TZ", settings.tz.c_str(), 1);
+    tzset();
 
     displayBegin(settings.invertDisplay, settings.colorSwap);
     touchBegin();
@@ -800,6 +945,7 @@ void setup() {
     settingsOpen = false;
     editorOpen = false;
     displayStop();
+    refreshWeatherPanel();
     renderMain();
     setBacklight(200);
     displayLedOff();

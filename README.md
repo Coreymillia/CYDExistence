@@ -83,7 +83,7 @@ The top bar is always present during normal operation:
   thoughts, stored in internal flash — no SD card needed). Inside the log:
   ◀ older, ▶ newer, X closes; each entry shows its local time, mood and full
   thought.
-- Centre shows **MODE 1**, **MODE 2**, **MODE 3**, or **SET 1/4**…**SET 4/4**.
+- Centre shows **MODE 1**…**MODE 4**, or **SET 1/5**…**SET 5/5**.
 - **Request counter** right of centre shows `used/budget` for the current UTC
   day (turns amber at 80%, red at 100%); demo mode shows `DEMO`.
 - **Sleep icon** — a small crescent moon appears between the label and counter
@@ -123,46 +123,70 @@ readable font as Mode 1** (24 chars × 5 visible lines).
 
 ### Mode 3 — Clock + scrolling thought
 Uses the same space and scrolling text viewport as Mode 2: the upper area
-shows the current **local time with seconds** (e.g. `3:14:07 PM`), today's
-short date (`Tue Dec 28, 2025`), and a small **UTC** clock for verifying NTP /
-timezone. It ticks once per second. If time hasn't synced it shows
-`waiting for time` / `NTP not synced`. The lower viewport types and scrolls
-thoughts exactly like Mode 2 (same scroll loop and speed setting), and the
-clock continues ticking during the sleep screensaver.
+shows the current **local time** (12-hour with AM/PM by default, or 24-hour
+via Settings; seconds can be toggled), today's short date (`Tue Dec 28, 2025`),
+and a small **UTC** clock (can be hidden). It ticks once per second. The
+timezone is selectable from Settings → Page 5: **US Eastern, Central,
+Mountain, Arizona, Pacific, Alaska, Hawaii, or UTC** (the web portal has the
+same US/UTC choices plus more). If time hasn't synced it shows `waiting for
+time` / `NTP not synced`. The lower viewport types and scrolls thoughts exactly
+like Mode 2, and the clock continues ticking during the sleep screensaver.
+
+### Mode 4 — NWS forecast + scrolling thought
+Another upper-panel mode using the same lower scrolling-thought viewport:
+the upper area shows the current **NWS forecast** in smaller lettering with a
+drawn weather icon (sun, moon, partly cloudy, cloud, rain, snow, storm, fog,
+or wind), the period name + temperature (e.g. `TODAY 72F`), short forecast,
+wind, and the next period (`TONIGHT: PARTLY CLOUDY 55F`). If NWS has an active
+alert for the configured coordinates, an alert triangle and the alert summary
+are shown in orange; otherwise `No active weather alerts` is shown. Without
+GPS it says `Set GPS in settings`.
+
+Forecast + alerts refresh about every **20 minutes** (5-minute retry after a
+failure) while awake and connected; NWS calls are free and do not count toward
+Groq. The forecast is also added to the character's prompt context alongside
+alerts and position.
 
 Switching modes while a thought is on screen immediately re-renders that
 thought in the new mode; the next scheduled thought follows the same rhythm.
 
 ### On-device settings (header gear)
 
-Four pages, with a split **BACK | NEXT** bar at the bottom:
+Five pages, with a split **BACK | NEXT** bar at the bottom:
 
-**Page 1 / 4**
+**Page 1 / 5**
 1. **INVERT DISPLAY** — ON/OFF (panel polarity)
 2. **COLOR SWAP** — ON/OFF (RGB↔BGR colour order fix)
 3. **DEMO MODE** — ON/OFF (offline mock thoughts)
 4. **OPEN AP SETTINGS** — starts the setup AP at any time; all web fields are
    available, and saving restarts back into normal operation
 
-**Page 2 / 4**
+**Page 2 / 5**
 1. **WAKE TIME** — `<` / `>` adjust by 30 minutes
 2. **SLEEP TIME** — `<` / `>` adjust by 30 minutes
 3. **BG COLOR** — cycles BLACK / MIDNIGHT / FOREST / PLUM / CHARCOAL / DEEP TEAL
 4. **TEXT COLOR** — cycles MOOD (auto by mood) / WHITE / CYAN / GREEN / AMBER /
    VIOLET / ROSE / RED
 
-**Page 3 / 4**
+**Page 3 / 5**
 1. **LATITUDE** — opens a numeric keypad editor
 2. **LONGITUDE** — opens a numeric keypad editor
 3. **REQUESTS/DAY** — `<` / `>` adjust by 5 (1–75)
-4. **REFRESH WEATHER** — forces an NWS alert refetch
+4. **REFRESH WEATHER** — forces an NWS alert + forecast refetch
 
-**Page 4 / 4**
+**Page 4 / 5**
 1. **TYPEWRITER** — ON/OFF (typing animation in both modes)
 2. **SUBTLE EFFECTS** — ON/OFF (Mode 1 idle effects + Mode 2 glitch event)
 3. **SCROLL SPEED** — `<` / `>` cycles SLOW (10 px/s) / NORMAL (16 px/s) /
    FAST (26 px/s) for Mode 2 long-thought scrolling
 4. **HISTORY LOG** — opens the saved message viewer
+
+**Page 5 / 5**
+1. **TIMEZONE** — `<` / `>` cycles EASTERN / CENTRAL / MOUNTAIN / ARIZONA /
+   PACIFIC / ALASKA / HAWAII / UTC
+2. **24-HOUR CLOCK** — ON/OFF
+3. **CLOCK SECONDS** — ON/OFF
+4. **SHOW UTC CLOCK** — ON/OFF
 
 **BACK** goes to the previous page, or closes settings from page 1. **NEXT**
 cycles pages. The keypad has 0–9, `.`, `-`, DEL, CLR, CANCEL, OK and validates
@@ -206,8 +230,9 @@ inside the 200K TPD free limit. The schedule spaces requests far beyond
 Failures: network/other failures back off 5 min; HTTP 429 backs off 30 min;
 401/403 backs off 1 hour. Attempts still count toward the local 75 cap.
 
-NWS weather alert requests are **not** Groq requests and do not affect this
-quota; they are fetched at most every 30 minutes (retry 5 min after failure).
+NWS weather alert + forecast requests are **not** Groq requests and do not
+affect this quota; they are fetched about every 20 minutes (retry 5 min after
+a failure).
 
 ## How a thought is made
 

@@ -20,6 +20,9 @@ struct Settings {
     bool typewriter = true;
     bool effects = true;
     uint8_t scrollSpeed = 1;   // 0 slow, 1 normal, 2 fast
+    bool clock24h = false;
+    bool clockSeconds = true;
+    bool clockShowUtc = true;
     String latitude;           // decimal degrees, empty = not set
     String longitude;
 
@@ -50,3 +53,9 @@ String formatUtcTime(time_t now);
 
 // Parses a decimal number and checks range (used for GPS coordinates).
 bool parseCoord(const String& s, float minVal, float maxVal, float& out);
+
+// US timezones + UTC for the clock/schedule.
+int timezoneCount();
+const char* timezoneName(int idx);
+const char* timezonePosix(int idx);
+int timezoneIndexFromPosix(const String& tz);

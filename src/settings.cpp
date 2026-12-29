@@ -29,6 +29,9 @@ Settings loadSettings() {
     s.typewriter = p.getBool("typew", true);
     s.effects = p.getBool("fx", true);
     s.scrollSpeed = p.getUChar("scroll", 1);
+    s.clock24h = p.getBool("clk24", false);
+    s.clockSeconds = p.getBool("clksec", true);
+    s.clockShowUtc = p.getBool("clkutc", true);
     s.latitude = p.getString("lat", "");
     s.longitude = p.getString("lon", "");
     p.end();
@@ -64,6 +67,9 @@ void saveSettings(const Settings& s) {
     p.putBool("typew", s.typewriter);
     p.putBool("fx", s.effects);
     p.putUChar("scroll", s.scrollSpeed);
+    p.putBool("clk24", s.clock24h);
+    p.putBool("clksec", s.clockSeconds);
+    p.putBool("clkutc", s.clockShowUtc);
     p.putString("lat", s.latitude);
     p.putString("lon", s.longitude);
     p.end();
@@ -175,6 +181,42 @@ String formatUtcTime(time_t now) {
              gt->tm_year + 1900, gt->tm_mon + 1, gt->tm_mday, gt->tm_hour,
              gt->tm_min);
     return String(buf);
+}
+
+struct TzEntry {
+    const char* name;
+    const char* posix;
+};
+
+static const TzEntry TZ_ENTRIES[] = {
+    {"EASTERN", "EST5EDT,M3.2.0,M11.1.0"},
+    {"CENTRAL", "CST6CDT,M3.2.0,M11.1.0"},
+    {"MOUNTAIN", "MST7MDT,M3.2.0,M11.1.0"},
+    {"ARIZONA", "MST7"},
+    {"PACIFIC", "PST8PDT,M3.2.0,M11.1.0"},
+    {"ALASKA", "AKST9AKDT,M3.2.0,M11.1.0"},
+    {"HAWAII", "HST10"},
+    {"UTC", "UTC0"},
+};
+static const int TZ_ENTRY_COUNT = sizeof(TZ_ENTRIES) / sizeof(TZ_ENTRIES[0]);
+
+int timezoneCount() { return TZ_ENTRY_COUNT; }
+
+const char* timezoneName(int idx) {
+    if (idx < 0 || idx >= TZ_ENTRY_COUNT) idx = 0;
+    return TZ_ENTRIES[idx].name;
+}
+
+const char* timezonePosix(int idx) {
+    if (idx < 0 || idx >= TZ_ENTRY_COUNT) idx = 0;
+    return TZ_ENTRIES[idx].posix;
+}
+
+int timezoneIndexFromPosix(const String& tz) {
+    for (int i = 0; i < TZ_ENTRY_COUNT; i++) {
+        if (tz == TZ_ENTRIES[i].posix) return i;
+    }
+    return 0;
 }
 
 bool parseCoord(const String& s, float minVal, float maxVal, float& out) {

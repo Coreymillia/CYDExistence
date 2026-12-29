@@ -138,6 +138,15 @@ static uint8_t textColorIdx = 0;
 static bool optTypewriter = true;
 static bool optEffects = true;
 static uint8_t optScrollSpeed = 1;
+static bool clk24h = false;
+static bool clkSeconds = true;
+static bool clkShowUtc = true;
+
+void displaySetClock(bool use24h, bool showSeconds, bool showUtc) {
+    clk24h = use24h;
+    clkSeconds = showSeconds;
+    clkShowUtc = showUtc;
+}
 
 static const char* SCROLL_SPEED_NAMES[] = {"SLOW", "NORMAL", "FAST"};
 
@@ -261,7 +270,7 @@ static uint32_t eventStart = 0, eventUntil = 0, nextEventAt = 0;
 
 static void setLayout(int mode) {
     layoutMode = mode;
-    if (mode == MODE_ROBOT || mode == MODE_CLOCK) {
+    if (mode == MODE_ROBOT || mode == MODE_CLOCK || mode == MODE_WEATHER) {
         // big readable text, same size as mode 1, scrolled inside a viewport
         fontSize = 2;
         charW = 12;
@@ -657,7 +666,9 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                              uint8_t bgIdx, uint8_t textIdx, uint16_t budget,
                              const String& lat, const String& lon,
                              bool typewriterOn, bool effectsOn,
-                             uint8_t scrollSpeed) {
+                             uint8_t scrollSpeed, const String& tzLabel,
+                             bool clock24On, bool clockSecOn,
+                             bool clockUtcOn) {
     displayStop();
     gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
 
@@ -690,7 +701,7 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                       String(budget), false);
         drawActionRow(SET_ROW_Y + 3 * SET_ROW_GAP, "REFRESH WEATHER",
                       String(">"));
-    } else {
+    } else if (page == 3) {
         drawButtonBox(SET_ROW_X, SET_ROW_Y + 0 * SET_ROW_GAP, SET_ROW_W,
                       SET_ROW_H, "TYPEWRITER", typewriterOn ? "ON" : "OFF",
                       false, typewriterOn);
@@ -700,6 +711,17 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
         drawAdjustRow(SET_ROW_Y + 2 * SET_ROW_GAP, "SCROLL SPEED",
                       String(displayScrollSpeedName(scrollSpeed)), false);
         drawActionRow(SET_ROW_Y + 3 * SET_ROW_GAP, "HISTORY LOG", String(">"));
+    } else {
+        drawAdjustRow(SET_ROW_Y + 0 * SET_ROW_GAP, "TIMEZONE", tzLabel, false);
+        drawButtonBox(SET_ROW_X, SET_ROW_Y + 1 * SET_ROW_GAP, SET_ROW_W,
+                      SET_ROW_H, "24-HOUR CLOCK", clock24On ? "ON" : "OFF",
+                      false, clock24On);
+        drawButtonBox(SET_ROW_X, SET_ROW_Y + 2 * SET_ROW_GAP, SET_ROW_W,
+                      SET_ROW_H, "CLOCK SECONDS", clockSecOn ? "ON" : "OFF",
+                      false, clockSecOn);
+        drawButtonBox(SET_ROW_X, SET_ROW_Y + 3 * SET_ROW_GAP, SET_ROW_W,
+                      SET_ROW_H, "SHOW UTC CLOCK", clockUtcOn ? "ON" : "OFF",
+                      false, clockUtcOn);
     }
     drawSettingsBottomBar();
 }
@@ -1807,6 +1829,187 @@ static void updateMode1(uint32_t now) {
     }
 }
 
+// ---- mode 4 NWS forecast panel ---------------------------------------------
+static bool wxValid = false;
+static String wxHeadline, wxDetail, wxWind, wxNext, wxIconKind, wxAlert;
+static bool wxHasAlert = false;
+
+static void drawCloudShape(int cx, int cy, uint16_t c) {
+    gfx->fillCircle(cx - 8, cy + 2, 8, c);
+    gfx->fillCircle(cx + 1, cy - 4, 10, c);
+    gfx->fillCircle(cx + 11, cy + 2, 8, c);
+    gfx->fillRoundRect(cx - 15, cy + 1, 32, 10, 5, c);
+}
+
+static void drawSunIcon(int cx, int cy) {
+    uint16_t c = RGB565(255, 205, 80);
+    gfx->fillCircle(cx, cy, 8, c);
+    for (int i = 0; i < 8; i++) {
+        float a = (float)i * 3.14159265f / 4.0f;
+        int x0 = cx + (int)(cosf(a) * 11.0f);
+        int y0 = cy + (int)(sinf(a) * 11.0f);
+        int x1 = cx + (int)(cosf(a) * 15.0f);
+        int y1 = cy + (int)(sinf(a) * 15.0f);
+        gfx->drawLine(x0, y0, x1, y1, c);
+        gfx->drawLine(x0 + 1, y0, x1 + 1, y1, c);
+    }
+}
+
+static void drawMoonIcon(int cx, int cy) {
+    uint16_t c = RGB565(175, 200, 255);
+    gfx->fillCircle(cx, cy, 10, c);
+    gfx->fillCircle(cx + 5, cy - 4, 9, bgColor);
+    gfx->fillCircle(cx - 10, cy - 7, 1, c);
+}
+
+static void drawWeatherIcon(const String& kind, int x, int y) {
+    int cx = x + 22, cy = y + 20;
+    if (kind == "sun") {
+        drawSunIcon(cx, cy);
+    } else if (kind == "moon") {
+        drawMoonIcon(cx, cy);
+    } else if (kind == "partly") {
+        drawSunIcon(cx - 6, cy - 6);
+        drawCloudShape(cx + 4, cy + 5, RGB565(185, 200, 215));
+    } else if (kind == "cloud") {
+        drawCloudShape(cx, cy, RGB565(185, 200, 215));
+    } else if (kind == "rain") {
+        drawCloudShape(cx, cy - 5, RGB565(160, 178, 196));
+        uint16_t rc = RGB565(90, 170, 255);
+        for (int i = -1; i <= 1; i++)
+            gfx->fillRect(cx + i * 9 - 1, cy + 10, 2, 7, rc);
+    } else if (kind == "snow") {
+        drawCloudShape(cx, cy - 5, RGB565(200, 212, 224));
+        for (int i = -1; i <= 1; i++)
+            gfx->fillCircle(cx + i * 10, cy + 12 + (i == 0 ? 3 : 0), 2, 0xFFFF);
+    } else if (kind == "storm") {
+        drawCloudShape(cx, cy - 5, RGB565(110, 125, 145));
+        uint16_t bc = RGB565(255, 230, 90);
+        gfx->fillTriangle(cx - 1, cy + 7, cx + 5, cy + 7, cx - 3, cy + 17, bc);
+        gfx->fillTriangle(cx - 3, cy + 15, cx + 3, cy + 13, cx - 1, cy + 24, bc);
+    } else if (kind == "fog") {
+        drawCloudShape(cx, cy - 6, RGB565(170, 184, 198));
+        uint16_t fc = RGB565(170, 184, 198);
+        gfx->fillRect(cx - 16, cy + 8, 32, 2, fc);
+        gfx->fillRect(cx - 12, cy + 14, 26, 2, fc);
+    } else if (kind == "wind") {
+        uint16_t wc = RGB565(170, 200, 220);
+        gfx->fillRect(cx - 16, cy - 8, 26, 2, wc);
+        gfx->fillRect(cx - 10, cy - 1, 30, 2, wc);
+        gfx->fillRect(cx - 16, cy + 6, 22, 2, wc);
+        gfx->fillCircle(cx + 10, cy - 8, 3, wc);
+        gfx->fillCircle(cx + 20, cy + 6, 3, wc);
+    } else {
+        drawSunIcon(cx - 4, cy - 4);
+        drawCloudShape(cx + 4, cy + 5, RGB565(185, 200, 215));
+    }
+}
+
+static void drawSmallWrapped(const String& text, int x, int y, int maxChars,
+                             int maxLines, uint16_t color) {
+    if (text.length() == 0) return;
+    gfx->setTextSize(1);
+    gfx->setTextColor(color);
+    int len = text.length();
+    int pos = 0, line = 0, curY = y;
+    while (pos < len && line < maxLines) {
+        int take = len - pos;
+        if (take > maxChars) take = maxChars;
+        if (pos + take < len) {
+            int sp = -1;
+            for (int k = take - 1; k > 0; k--) {
+                if (text.charAt(pos + k) == ' ') {
+                    sp = k;
+                    break;
+                }
+            }
+            if (sp > 0) take = sp;
+        }
+        String seg = text.substring(pos, pos + take);
+        seg.trim();
+        if (seg.length() > 0) {
+            gfx->setCursor(x, curY);
+            gfx->print(seg);
+        }
+        pos += take;
+        while (pos < len && text.charAt(pos) == ' ') pos++;
+        curY += 10;
+        line++;
+    }
+}
+
+static void drawWeatherPanel() {
+    gfx->fillRect(0, HEADER_H, SCREEN_W, M2_TEXT_Y - HEADER_H, bgColor);
+    if (!wxValid) {
+        String head = wxHeadline.length() ? wxHeadline : "WEATHER";
+        String detail = wxDetail.length() ? wxDetail : "Fetching forecast...";
+        gfx->setTextSize(2);
+        gfx->setTextColor(HDR_ICON);
+        int tw = (int)head.length() * 12;
+        gfx->setCursor((SCREEN_W - tw) / 2, 46);
+        gfx->print(head);
+        drawSmallWrapped(detail, 10, 78, 48, 3, BTN_BORDER);
+        gfx->setTextSize(2);
+        return;
+    }
+    drawWeatherIcon(wxIconKind, 8, 32);
+
+    String head = wxHeadline;
+    if (head.length() > 20) head = head.substring(0, 20);
+    gfx->setTextSize(2);
+    gfx->setTextColor(textColorForMood("calm"));
+    gfx->setCursor(64, 32);
+    gfx->print(head);
+
+    String det = wxDetail;
+    if (det.length() > 40) det = det.substring(0, 40);
+    gfx->setTextSize(1);
+    gfx->setTextColor(HDR_ICON);
+    gfx->setCursor(64, 52);
+    gfx->print(det);
+    String wind = wxWind;
+    if (wind.length() > 40) wind = wind.substring(0, 40);
+    gfx->setCursor(64, 64);
+    gfx->print(wind);
+
+    if (wxNext.length()) {
+        drawSmallWrapped(wxNext, 10, 80, 50, 1, HDR_ICON);
+    }
+
+    if (wxHasAlert && wxAlert.length()) {
+        uint16_t ac = RGB565(255, 140, 90);
+        gfx->fillTriangle(16, 98, 26, 116, 6, 116, ac);
+        gfx->setTextSize(1);
+        gfx->setTextColor(bgColor);
+        gfx->setCursor(14, 107);
+        gfx->print("!");
+        drawSmallWrapped("ALERT: " + wxAlert, 30, 98, 46, 3, ac);
+    } else {
+        gfx->setTextSize(1);
+        gfx->setTextColor(BTN_BORDER);
+        gfx->setCursor(10, 104);
+        gfx->print("No active weather alerts");
+    }
+    gfx->setTextSize(2);
+}
+
+void displaySetWeatherData(bool valid, const String& headline,
+                           const String& detail, const String& wind,
+                           const String& nextLine, const String& iconKind,
+                           const String& alertText, bool hasAlert) {
+    wxValid = valid;
+    wxHeadline = headline;
+    wxDetail = detail;
+    wxWind = wind;
+    wxNext = nextLine;
+    wxIconKind = iconKind;
+    wxAlert = alertText;
+    wxHasAlert = hasAlert;
+    if (layoutMode == MODE_WEATHER && contentActive) {
+        drawWeatherPanel();
+    }
+}
+
 // ---- mode 3 clock ----------------------------------------------------------
 static time_t lastClockEpoch = -1;
 
@@ -1833,12 +2036,24 @@ static void drawClockFace(time_t t) {
     static const char* DAYS[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
     static const char* MONTHS[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-    int h12 = lt->tm_hour % 12;
-    if (h12 == 0) h12 = 12;
-    const char* ap = lt->tm_hour < 12 ? "AM" : "PM";
     char tbuf[24];
-    snprintf(tbuf, sizeof(tbuf), "%d:%02d:%02d %s", h12, lt->tm_min,
-             lt->tm_sec, ap);
+    if (clk24h) {
+        if (clkSeconds)
+            snprintf(tbuf, sizeof(tbuf), "%02d:%02d:%02d", lt->tm_hour,
+                     lt->tm_min, lt->tm_sec);
+        else
+            snprintf(tbuf, sizeof(tbuf), "%02d:%02d", lt->tm_hour,
+                     lt->tm_min);
+    } else {
+        int h12 = lt->tm_hour % 12;
+        if (h12 == 0) h12 = 12;
+        const char* ap = lt->tm_hour < 12 ? "AM" : "PM";
+        if (clkSeconds)
+            snprintf(tbuf, sizeof(tbuf), "%d:%02d:%02d %s", h12,
+                     lt->tm_min, lt->tm_sec, ap);
+        else
+            snprintf(tbuf, sizeof(tbuf), "%d:%02d %s", h12, lt->tm_min, ap);
+    }
     gfx->setTextSize(4);
     gfx->setTextColor(textColorForMood("curious"));
     int tw = (int)strlen(tbuf) * 24;
@@ -1858,14 +2073,16 @@ static void drawClockFace(time_t t) {
     gfx->setCursor((SCREEN_W - dw) / 2, 82);
     gfx->print(dbuf);
 
-    char ubuf[32];
-    snprintf(ubuf, sizeof(ubuf), "UTC %02d:%02d:%02d", gt->tm_hour,
-             gt->tm_min, gt->tm_sec);
-    gfx->setTextSize(1);
-    gfx->setTextColor(BTN_BORDER);
-    int uw = (int)strlen(ubuf) * 6;
-    gfx->setCursor((SCREEN_W - uw) / 2, 110);
-    gfx->print(ubuf);
+    if (clkShowUtc) {
+        char ubuf[32];
+        snprintf(ubuf, sizeof(ubuf), "UTC %02d:%02d:%02d", gt->tm_hour,
+                 gt->tm_min, gt->tm_sec);
+        gfx->setTextSize(1);
+        gfx->setTextColor(BTN_BORDER);
+        int uw = (int)strlen(ubuf) * 6;
+        gfx->setCursor((SCREEN_W - uw) / 2, 110);
+        gfx->print(ubuf);
+    }
     gfx->setTextSize(2);
 }
 
@@ -1896,17 +2113,21 @@ void displayStartTyping(const String& text, const String& mood, uint32_t now,
     idx = 0;
     canvasDirty = true;
 
-    if (mode == MODE_ROBOT || mode == MODE_CLOCK) {
+    if (mode == MODE_ROBOT || mode == MODE_CLOCK || mode == MODE_WEATHER) {
         if (mode == MODE_ROBOT) {
             faceColor = thoughtColor;
             initFace(now);
             drawFaceBase();
             drawFaceFrame(now, false);
-        } else {
+        } else if (mode == MODE_CLOCK) {
             faceVisible = false;
             activeEvent = EV_NONE;
             lastClockEpoch = -1;
             updateClock(now);
+        } else {
+            faceVisible = false;
+            activeEvent = EV_NONE;
+            drawWeatherPanel();
         }
         wrapText(text);
         maxScroll = computeMaxScroll();
@@ -1979,17 +2200,21 @@ void displayShowStatic(const String& text, const String& mood, int mode) {
     gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
 
     uint32_t now = millis();
-    if (mode == MODE_ROBOT || mode == MODE_CLOCK) {
+    if (mode == MODE_ROBOT || mode == MODE_CLOCK || mode == MODE_WEATHER) {
         if (mode == MODE_ROBOT) {
             faceColor = thoughtColor;
             initFace(now);
             drawFaceBase();
             drawFaceFrame(now, false);
-        } else {
+        } else if (mode == MODE_CLOCK) {
             faceVisible = false;
             activeEvent = EV_NONE;
             lastClockEpoch = -1;
             updateClock(now);
+        } else {
+            faceVisible = false;
+            activeEvent = EV_NONE;
+            drawWeatherPanel();
         }
         wrapText(text);
         idx = wrappedLen;
@@ -2037,6 +2262,10 @@ void displayUpdate(uint32_t now) {
     }
     if (layoutMode == MODE_CLOCK && contentActive) {
         updateClock(now);
+        updateMode2(now);
+        return;
+    }
+    if (layoutMode == MODE_WEATHER && contentActive) {
         updateMode2(now);
         return;
     }
