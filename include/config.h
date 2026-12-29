@@ -153,7 +153,8 @@
 #define MODE_CLOCK 3
 #define MODE_WEATHER 4
 #define MODE_SCREEN 5
-#define MODE_MAX   5
+#define MODE_SCENE  6
+#define MODE_MAX   6
 
 // Setup portal
 #define PORTAL_IP "192.168.4.1"

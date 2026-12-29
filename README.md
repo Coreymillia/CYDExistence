@@ -227,12 +227,29 @@ every **2–20 minutes**:
 All seven were rewritten for this project as time-based effects below the
 header, with no labels/debug text and no extra libraries.
 
+### Mode 6 — Window at Night (scene)
+A full-width 320×212 illustrated scene below the header: a dim room with a
+night window (twinkling stars, moon, hills, tiny distant lights), a desk, and
+a steaming mug. **Mote**, our little presence, sits on the desk — a rounded
+pebble-robot with a dark visor face, eyes and mouth in the current mood color,
+a pulsing antenna, breathing bob, periodic blinks, and a mouth that flaps
+while speaking.
+
+The latest thought is delivered in a cream speech bubble with a tail pointing
+at Mote: pop-in scale animation, then typewriter lettering (or instant text if
+TYPEWRITER is off). Long thoughts are split into readable 3-line chunks at
+word/sentence boundaries; each chunk types, holds, then pops the next chunk,
+and the final chunk stays until the next thought. With no thought yet, Mode 6
+uses a local intro line. All animation is local and makes zero extra Groq
+requests; switching to Mode 6 shows the latest thought in static paged form.
+
 ### Sleep screensavers
 The sleep window can use:
 - **VISUAL** — calm subset (**DEEP STARS, GALAXY, SONAR, SPOTLIGHT, GEARS**)
   as border-aware savers at dimmed backlight, rotating every 2–20 minutes, with
   the same centered 252×148 text panel showing canned messages.
-- **CANNED** — original typed canned thoughts in the current mode.
+- **CANNED** — original typed canned thoughts in the current text mode
+  (Mode 6 falls back to Mode 1 while asleep so the scene stays an awake view).
 - **MIX** — alternating full-screen calm savers and canned thoughts.
 
 Sleep visuals never consume Groq requests and weather/forecast fetching

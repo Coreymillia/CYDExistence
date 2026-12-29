@@ -1,6 +1,7 @@
 #include "display.h"
 #include "config.h"
 #include "settings.h"
+#include "scene.h"
 #include <Arduino_GFX_Library.h>
 #include <display/Arduino_ILI9341.h>
 #include <canvas/Arduino_Canvas_Mono.h>
@@ -1038,6 +1039,7 @@ void displayClearAll(int mode) {
 }
 
 void displayStop() {
+    sceneStop();
     hideCursor();
     typingActive = false;
     replayTyping = false;
@@ -2781,6 +2783,11 @@ void displayStartTyping(const String& text, const String& mood, uint32_t now,
     baseExpr = deriveExpression(mood, text);
     contentActive = true;
 
+    if (mode == MODE_SCENE) {
+        sceneStart(text, mood, now, true, optTypewriter);
+        return;
+    }
+
     if (mode == MODE_SCREEN) {
         // Centered window over the border-aware saver; do not clear the border.
         uint32_t thinkPause = 900 + (esp_random() % 900);
@@ -2955,6 +2962,11 @@ void displayShowStatic(const String& text, const String& mood, int mode) {
     contentActive = true;
     uint32_t now = millis();
 
+    if (mode == MODE_SCENE) {
+        sceneStart(text, mood, now, false, false);
+        return;
+    }
+
     if (mode == MODE_SCREEN) {
         wrapText(text);
         idx = wrappedLen;
@@ -3050,6 +3062,10 @@ void displayShowStatic(const String& text, const String& mood, int mode) {
 }
 
 void displayUpdate(uint32_t now) {
+    if (layoutMode == MODE_SCENE && contentActive) {
+        sceneUpdate(now);
+        return;
+    }
     if (faceVisible && (int32_t)(now - nextFaceFrame) >= 0) {
         bool talking = (typingActive && now >= thinkUntil) || replayTyping;
         drawFaceFrame(now, talking);
@@ -3077,6 +3093,8 @@ void displayUpdate(uint32_t now) {
 }
 
 bool displayTypingActive() {
+    if (layoutMode == MODE_SCENE && contentActive && sceneTypingActive())
+        return true;
     return typingActive || replayTyping;
 }
 

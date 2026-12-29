@@ -509,6 +509,13 @@ static void renderMain() {
             displayShowStatic(lastThoughtText, lastThoughtMood, MODE_SCREEN);
         else
             displayShowStatic("", "", MODE_SCREEN);
+    } else if (currentMode == MODE_SCENE) {
+        stopSaver();
+        refreshHeader();
+        if (haveThought)
+            displayShowStatic(lastThoughtText, lastThoughtMood, MODE_SCENE);
+        else
+            displayShowStatic("", "", MODE_SCENE);
     } else {
         stopSaver();
         refreshHeader();
@@ -1855,7 +1862,10 @@ void loop() {
             lastThoughtText = text;
             lastThoughtMood = mood;
             haveThought = true;
-            int cannedMode = (currentMode == MODE_SCREEN) ? MODE_CALM : currentMode;
+            int cannedMode = (currentMode == MODE_SCREEN ||
+                              currentMode == MODE_SCENE)
+                                 ? MODE_CALM
+                                 : currentMode;
             displayStartTyping(text, mood, nowMs, cannedMode);
             displayMoodLed(mood);
             lastThoughtShownAt = nowMs;
@@ -1959,6 +1969,8 @@ void loop() {
         desired = 255;
     } else if (currentMode == MODE_SCREEN) {
         desired = 220;
+    } else if (currentMode == MODE_SCENE) {
+        desired = 255;  // always keep the room scene readable
     } else if (currentMode >= MODE_ROBOT && currentMode <= MODE_WEATHER) {
         desired = 255;  // replay typing modes stay readable
     } else if (nowMs - lastThoughtShownAt < 20000UL) {
