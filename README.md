@@ -238,10 +238,14 @@ while speaking.
 The latest thought is delivered in a cream speech bubble with a tail pointing
 at Mote: pop-in scale animation, then typewriter lettering (or instant text if
 TYPEWRITER is off). Long thoughts are split into readable 3-line chunks at
-word/sentence boundaries; each chunk types, holds, then pops the next chunk,
-and the final chunk stays until the next thought. With no thought yet, Mode 6
-uses a local intro line. All animation is local and makes zero extra Groq
-requests; switching to Mode 6 shows the latest thought in static paged form.
+word/sentence boundaries; each chunk types, holds, then pops the next chunk.
+After the final chunk holds for its pause, the whole thought replays from the
+top with fresh pop-in/typewriter animation, repeating until a new thought
+arrives. With no thought yet, Mode 6 uses a local intro line. All animation is
+local and makes zero extra Groq requests; switching to Mode 6 shows the latest
+thought in static paged form, then begins replaying after the pause. Mote's
+mouth animates by repainting only the small visor mouth patch, while body
+redraws happen only for breathing/blink changes, keeping the scene smooth.
 
 ### Sleep screensavers
 The sleep window can use:

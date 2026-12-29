@@ -2963,7 +2963,7 @@ void displayShowStatic(const String& text, const String& mood, int mode) {
     uint32_t now = millis();
 
     if (mode == MODE_SCENE) {
-        sceneStart(text, mood, now, false, false);
+        sceneStart(text, mood, now, false, optTypewriter);
         return;
     }
 

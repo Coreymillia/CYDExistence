@@ -79,12 +79,15 @@ static ScenePhase scenePhase = SC_IDLE;
 static uint32_t scenePopStart = 0;
 static uint32_t sceneNextReveal = 0;
 static uint32_t sceneHoldUntil = 0;
+static uint32_t sceneFinalHoldUntil = 0;
 
-static uint32_t lastCharDraw = 0;
 static uint32_t lastStarDraw = 0;
 static uint32_t lastMugDraw = 0;
 static uint32_t nextBlinkAt = 0;
 static uint32_t blinkUntil = 0;
+static int lastMoteBob = 0;
+static bool lastMoteBlink = false;
+static int lastMouthFrame = -1;
 
 static Arduino_GFX* tft() {
     if (!sceneGfx) sceneGfx = displayGetGfx();
@@ -188,8 +191,28 @@ static void drawMug(uint32_t now) {
 }
 
 // ---- Mote character --------------------------------------------------------
-static void drawMote(uint32_t now, bool talking, bool blink, int bob) {
+static void drawMouth(Arduino_GFX* g, uint32_t now, bool talking, int bob) {
+    const int cx = MOTE_CX;
+    const int mouthY = 146 + bob + 24;
+    if (talking) {
+        int m = (int)((now / 85) % 4);
+        int mh = (m == 0) ? 2 : (m == 1) ? 5 : (m == 2) ? 3 : 5;
+        g->fillRoundRect(cx - 4, mouthY - mh / 2 + 1, 8, mh, 2,
+                         sceneAccent);
+    } else {
+        g->fillRoundRect(cx - 3, mouthY, 6, 2, 1, sceneAccent);
+    }
+}
+
+// Only the mouth area inside the visor, so talking does not repaint the body.
+static void drawMouthPatch(uint32_t now, bool talking, int bob) {
     Arduino_GFX* g = tft();
+    g->fillRect(MOTE_CX - 7, 146 + bob + 21, 14, 8, S_VISOR);
+    drawMouth(g, now, talking, bob);
+}
+
+static void drawMote(Arduino_GFX* g, uint32_t now, bool talking, bool blink,
+                     int bob) {
     const int cx = MOTE_CX;
     const int bodyTop = 146 + bob;
 
@@ -230,21 +253,10 @@ static void drawMote(uint32_t now, bool talking, bool blink, int bob) {
         g->fillRect(cx - 10, eyeY - 2, 2, 2, 0xFFFF);
         g->fillRect(cx + 7, eyeY - 2, 2, 2, 0xFFFF);
     }
-
-    const int mouthY = bodyTop + 24;
-    if (talking) {
-        int m = (int)((now / 85) % 4);
-        int mh = (m == 0) ? 2 : (m == 1) ? 5 : (m == 2) ? 3 : 5;
-        g->fillRoundRect(cx - 4, mouthY - mh / 2 + 1, 8, mh, 2,
-                         sceneAccent);
-    } else {
-        g->fillRoundRect(cx - 3, mouthY, 6, 2, 1, sceneAccent);
-    }
+    drawMouth(g, now, talking, bob);
 }
 
 static void updateCharacter(uint32_t now) {
-    if (now - lastCharDraw < 85) return;
-    lastCharDraw = now;
     if (now >= nextBlinkAt) {
         blinkUntil = now + 130;
         nextBlinkAt = now + 2200 + (esp_random() % 2600);
@@ -252,8 +264,20 @@ static void updateCharacter(uint32_t now) {
     bool blink = now < blinkUntil;
     bool talking = (scenePhase == SC_TYPING);
     int bob = (sinf((float)now * 0.0030f) > 0.55f) ? 1 : 0;
-    redrawBackdrop(MOTE_X0, MOTE_Y0, MOTE_W, MOTE_H);
-    drawMote(now, talking, blink, bob);
+    int mouthFrame = talking ? (int)((now / 85) % 4) : -1;
+
+    if (blink != lastMoteBlink || bob != lastMoteBob) {
+        lastMoteBlink = blink;
+        lastMoteBob = bob;
+        lastMouthFrame = mouthFrame;
+        redrawBackdrop(MOTE_X0, MOTE_Y0, MOTE_W, MOTE_H);
+        drawMote(tft(), now, talking, blink, bob);
+        return;
+    }
+    if (mouthFrame != lastMouthFrame) {
+        lastMouthFrame = mouthFrame;
+        drawMouthPatch(now, talking, bob);
+    }
 }
 
 // ---- speech bubble ---------------------------------------------------------
@@ -448,6 +472,9 @@ static void buildChunk() {
 static void finishChunkReveal(uint32_t now) {
     if (scenePos >= sceneThought.length()) {
         scenePhase = SC_FINAL;
+        uint32_t hold = 3500 + (uint32_t)sceneThought.length() * 25;
+        if (hold > 9000) hold = 9000;
+        sceneFinalHoldUntil = now + hold;
     } else {
         scenePhase = SC_HOLD;
         sceneHoldUntil = now + chunkHoldMs();
@@ -513,8 +540,17 @@ static void updateSpeech(uint32_t now) {
                     buildChunk();
                     beginChunk(now);
                 } else {
-                    scenePhase = SC_FINAL;
+                    finishChunkReveal(now);
                 }
+            }
+            break;
+        case SC_FINAL:
+            if (now >= sceneFinalHoldUntil) {
+                // Replay from the top after the final pause, like Modes 2-5.
+                scenePos = 0;
+                buildChunk();
+                sceneAnimate = true;
+                beginChunk(now);
             }
             break;
         default:
@@ -566,7 +602,7 @@ static void drawSceneBackground(uint32_t now) {
     g->fillRect(130, 220, 8, 20, S_DESK_FRONT);
 
     drawMug(now);
-    drawMote(now, false, false, 0);
+    drawMote(g, now, false, false, 0);
     g->setTextSize(2);
 }
 
@@ -608,7 +644,9 @@ void sceneStart(const String& text, const String& mood, uint32_t now,
 
     nextBlinkAt = now + 1800 + (esp_random() % 2200);
     blinkUntil = 0;
-    lastCharDraw = now;
+    lastMoteBob = 0;
+    lastMoteBlink = false;
+    lastMouthFrame = -1;
     lastStarDraw = now;
     lastMugDraw = now;
 
@@ -644,8 +682,5 @@ void sceneStop() {
 
 bool sceneTypingActive() {
     if (!sceneActive) return false;
-    if (scenePhase == SC_POP || scenePhase == SC_TYPING) return true;
-    if (scenePhase == SC_HOLD && scenePos < sceneThought.length())
-        return true;
-    return false;
+    return scenePhase == SC_POP || scenePhase == SC_TYPING;
 }
