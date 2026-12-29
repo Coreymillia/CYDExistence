@@ -64,7 +64,7 @@ static void setBacklight(uint8_t level) {
 static void refreshHeader() {
     if (editorOpen) return;
     displayDrawHeader(currentMode, settingsOpen, settingsPage, mem.dayCount,
-                      settings.dailyBudget, settings.demoMode);
+                      settings.dailyBudget, settings.demoMode, asleep);
 }
 
 static String formatHistoryTime(uint32_t ep) {

@@ -112,7 +112,8 @@
 // Modes
 #define MODE_CALM  1
 #define MODE_ROBOT 2
-#define MODE_MAX   2
+#define MODE_CLOCK 3
+#define MODE_MAX   3
 
 // Setup portal
 #define PORTAL_IP "192.168.4.1"

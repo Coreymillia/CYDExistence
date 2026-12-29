@@ -23,7 +23,8 @@ void displayShowSetup(const String& ssid, const String& ip, bool invertOn);
 
 // Main app chrome
 void displayDrawHeader(int mode, bool settingsActive, int settingsPage,
-                       uint16_t used, uint16_t budget, bool demoMode);
+                       uint16_t used, uint16_t budget, bool demoMode,
+                       bool sleeping);
 void displayClearContent();
 void displayStop();
 void displayClearAll(int mode);

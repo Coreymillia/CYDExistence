@@ -83,9 +83,11 @@ The top bar is always present during normal operation:
   thoughts, stored in internal flash — no SD card needed). Inside the log:
   ◀ older, ▶ newer, X closes; each entry shows its local time, mood and full
   thought.
-- Centre shows **MODE 1**, **MODE 2**, or **SET 1/3**…**SET 3/3**.
+- Centre shows **MODE 1**, **MODE 2**, **MODE 3**, or **SET 1/4**…**SET 4/4**.
 - **Request counter** right of centre shows `used/budget` for the current UTC
   day (turns amber at 80%, red at 100%); demo mode shows `DEMO`.
+- **Sleep icon** — a small crescent moon appears between the label and counter
+  while the device is in its sleep window running canned screensaver messages.
 - **Gear** on the right opens/closes the on-device settings screen.
 
 ### Mode 1 — Calm words
@@ -118,6 +120,15 @@ readable font as Mode 1** (24 chars × 5 visible lines).
   (eyes closed, antenna dim), and looking directly at the viewer. Normal
   blinking runs continuously. Events are skipped if they would interrupt
   talking, and never touch scheduling or the request quota.
+
+### Mode 3 — Clock + scrolling thought
+Uses the same space and scrolling text viewport as Mode 2: the upper area
+shows the current **local time with seconds** (e.g. `3:14:07 PM`), today's
+short date (`Tue Dec 28, 2025`), and a small **UTC** clock for verifying NTP /
+timezone. It ticks once per second. If time hasn't synced it shows
+`waiting for time` / `NTP not synced`. The lower viewport types and scrolls
+thoughts exactly like Mode 2 (same scroll loop and speed setting), and the
+clock continues ticking during the sleep screensaver.
 
 Switching modes while a thought is on screen immediately re-renders that
 thought in the new mode; the next scheduled thought follows the same rhythm.

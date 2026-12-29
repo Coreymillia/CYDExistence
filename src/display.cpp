@@ -261,7 +261,7 @@ static uint32_t eventStart = 0, eventUntil = 0, nextEventAt = 0;
 
 static void setLayout(int mode) {
     layoutMode = mode;
-    if (mode == MODE_ROBOT) {
+    if (mode == MODE_ROBOT || mode == MODE_CLOCK) {
         // big readable text, same size as mode 1, scrolled inside a viewport
         fontSize = 2;
         charW = 12;
@@ -506,7 +506,8 @@ static void drawGear(int cx, int cy, uint16_t c) {
 }
 
 void displayDrawHeader(int mode, bool settingsActive, int settingsPage,
-                       uint16_t used, uint16_t budget, bool demoMode) {
+                       uint16_t used, uint16_t budget, bool demoMode,
+                       bool sleeping) {
     gfx->fillRect(0, 0, SCREEN_W, HEADER_H, bgColor);
     gfx->drawFastHLine(0, HEADER_H - 1, SCREEN_W, HDR_LINE);
 
@@ -558,6 +559,14 @@ void displayDrawHeader(int mode, bool settingsActive, int settingsPage,
     gfx->print(counter);
 
     drawGear(HDR_SET_X + 24, midY, settingsActive ? HDR_ACTIVE : HDR_ICON);
+
+    // sleep indicator: small crescent moon between the label and counter
+    if (sleeping) {
+        uint16_t moon = RGB565(150, 190, 255);
+        gfx->fillCircle(212, 14, 6, moon);
+        gfx->fillCircle(216, 12, 5, bgColor);
+        gfx->fillCircle(222, 8, 1, moon);
+    }
 }
 
 // ---- buttons / settings pages ---------------------------------------------
@@ -920,6 +929,7 @@ void displayStop() {
     contentActive = false;
     m1FadeActive = false;
     m1Fx = 0;
+    activeEvent = EV_NONE;
 }
 
 // ---- expressions -----------------------------------------------------------
@@ -1797,6 +1807,77 @@ static void updateMode1(uint32_t now) {
     }
 }
 
+// ---- mode 3 clock ----------------------------------------------------------
+static time_t lastClockEpoch = -1;
+
+static void drawClockFace(time_t t) {
+    gfx->fillRect(0, HEADER_H, SCREEN_W, M2_TEXT_Y - HEADER_H, bgColor);
+    if (t <= 1700000000) {
+        const char* msg = "waiting for time";
+        gfx->setTextSize(2);
+        gfx->setTextColor(HDR_ICON);
+        int tw = (int)strlen(msg) * 12;
+        gfx->setCursor((SCREEN_W - tw) / 2, 58);
+        gfx->print(msg);
+        const char* msg2 = "NTP not synced";
+        gfx->setTextSize(1);
+        gfx->setTextColor(BTN_BORDER);
+        int w2 = (int)strlen(msg2) * 6;
+        gfx->setCursor((SCREEN_W - w2) / 2, 86);
+        gfx->print(msg2);
+        return;
+    }
+    struct tm* lt = localtime(&t);
+    struct tm* gt = gmtime(&t);
+    if (!lt || !gt) return;
+    static const char* DAYS[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static const char* MONTHS[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                   "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    int h12 = lt->tm_hour % 12;
+    if (h12 == 0) h12 = 12;
+    const char* ap = lt->tm_hour < 12 ? "AM" : "PM";
+    char tbuf[24];
+    snprintf(tbuf, sizeof(tbuf), "%d:%02d:%02d %s", h12, lt->tm_min,
+             lt->tm_sec, ap);
+    gfx->setTextSize(4);
+    gfx->setTextColor(textColorForMood("curious"));
+    int tw = (int)strlen(tbuf) * 24;
+    if (tw > SCREEN_W - 8) {
+        gfx->setTextSize(3);
+        tw = (int)strlen(tbuf) * 18;
+    }
+    gfx->setCursor((SCREEN_W - tw) / 2, 40);
+    gfx->print(tbuf);
+
+    char dbuf[40];
+    snprintf(dbuf, sizeof(dbuf), "%s %s %d, %d", DAYS[lt->tm_wday % 7],
+             MONTHS[lt->tm_mon % 12], lt->tm_mday, lt->tm_year + 1900);
+    gfx->setTextSize(2);
+    gfx->setTextColor(HDR_ICON);
+    int dw = (int)strlen(dbuf) * 12;
+    gfx->setCursor((SCREEN_W - dw) / 2, 82);
+    gfx->print(dbuf);
+
+    char ubuf[32];
+    snprintf(ubuf, sizeof(ubuf), "UTC %02d:%02d:%02d", gt->tm_hour,
+             gt->tm_min, gt->tm_sec);
+    gfx->setTextSize(1);
+    gfx->setTextColor(BTN_BORDER);
+    int uw = (int)strlen(ubuf) * 6;
+    gfx->setCursor((SCREEN_W - uw) / 2, 110);
+    gfx->print(ubuf);
+    gfx->setTextSize(2);
+}
+
+static void updateClock(uint32_t now) {
+    (void)now;
+    time_t t = time(nullptr);
+    if (t != lastClockEpoch) {
+        lastClockEpoch = t;
+        drawClockFace(t);
+    }
+}
+
 // ---- thought rendering -----------------------------------------------------
 void displayStartTyping(const String& text, const String& mood, uint32_t now,
                         int mode) {
@@ -1815,11 +1896,18 @@ void displayStartTyping(const String& text, const String& mood, uint32_t now,
     idx = 0;
     canvasDirty = true;
 
-    if (mode == MODE_ROBOT) {
-        faceColor = thoughtColor;
-        initFace(now);
-        drawFaceBase();
-        drawFaceFrame(now, false);
+    if (mode == MODE_ROBOT || mode == MODE_CLOCK) {
+        if (mode == MODE_ROBOT) {
+            faceColor = thoughtColor;
+            initFace(now);
+            drawFaceBase();
+            drawFaceFrame(now, false);
+        } else {
+            faceVisible = false;
+            activeEvent = EV_NONE;
+            lastClockEpoch = -1;
+            updateClock(now);
+        }
         wrapText(text);
         maxScroll = computeMaxScroll();
         scrollOffset = 0;
@@ -1891,11 +1979,18 @@ void displayShowStatic(const String& text, const String& mood, int mode) {
     gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
 
     uint32_t now = millis();
-    if (mode == MODE_ROBOT) {
-        faceColor = thoughtColor;
-        initFace(now);
-        drawFaceBase();
-        drawFaceFrame(now, false);
+    if (mode == MODE_ROBOT || mode == MODE_CLOCK) {
+        if (mode == MODE_ROBOT) {
+            faceColor = thoughtColor;
+            initFace(now);
+            drawFaceBase();
+            drawFaceFrame(now, false);
+        } else {
+            faceVisible = false;
+            activeEvent = EV_NONE;
+            lastClockEpoch = -1;
+            updateClock(now);
+        }
         wrapText(text);
         idx = wrappedLen;
         maxScroll = computeMaxScroll();
@@ -1937,6 +2032,11 @@ void displayUpdate(uint32_t now) {
     }
 
     if (layoutMode == MODE_ROBOT && faceVisible) {
+        updateMode2(now);
+        return;
+    }
+    if (layoutMode == MODE_CLOCK && contentActive) {
+        updateClock(now);
         updateMode2(now);
         return;
     }
