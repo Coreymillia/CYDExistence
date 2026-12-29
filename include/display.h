@@ -33,7 +33,7 @@ void displayShowSetup(const String& ssid, const String& ip, bool invertOn);
 // Main app chrome
 void displayDrawHeader(int mode, bool settingsActive, int settingsPage,
                        uint16_t used, uint16_t budget, bool demoMode,
-                       bool sleeping);
+                       bool sleeping, bool alertActive);
 void displayClearContent();
 void displayStop();
 void displayClearAll(int mode);
@@ -44,11 +44,16 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                              bool typewriterOn, bool effectsOn,
                              uint8_t scrollSpeed, const String& tzLabel,
                              bool clock24h, bool clockSeconds,
-                             bool clockShowUtc, uint8_t sleepStyle);
+                             bool clockShowUtc, uint8_t sleepStyle,
+                             bool clockChimeOn, bool pauseGroqOn);
 void displayDrawEditor(const String& title, const String& value);
 const char* displayEditorKeyLabel(int idx);  // 0..15, row-major
 void displayDrawHistory(const String& text, const String& mood,
                         const String& timeStr, int index, int count);
+void displayShowNotice(const String& headline, const String& body,
+                       const String& sub1, const String& sub2,
+                       const String& sub3, uint16_t accent, bool alerting);
+void displaySetNextThoughtText(const String& text);
 
 // Thought views (draw inside the content area, below the header)
 void displayStartTyping(const String& text, const String& mood, uint32_t now,

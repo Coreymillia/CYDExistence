@@ -85,11 +85,13 @@ The top bar is always present during normal operation:
   thoughts, stored in internal flash — no SD card needed). Inside the log:
   ◀ older, ▶ newer, X closes; each entry shows its local time, mood and full
   thought.
-- Centre shows **MODE 1**…**MODE 5**, or **SET 1/6**…**SET 6/6**.
-- **Request counter** right of centre shows `used/budget` for the current UTC
-  day (turns amber at 80%, red at 100%); demo mode shows `DEMO`.
-- **Sleep icon** — a small crescent moon appears between the label and counter
-  while the device is in its sleep window (canned thoughts or visual savers).
+- Centre shows a compact **M1**…**M5** mode tag, or **S1/6**…**S6/6** in
+  settings.
+- **Request counter** right of centre shows just the number of requests used
+  today (turns amber at 80%, red cap at 100%); demo mode shows `DEMO`.
+- **Red exclamation mark** appears when NWS has an active weather alert;
+  tap it to jump straight to Mode 4.
+- **Sleep icon** — a small crescent moon appears while in the sleep window.
 - **Gear** on the right opens/closes the on-device settings screen.
 
 ### Mode 1 — Calm words
@@ -145,6 +147,12 @@ Mountain, Arizona, Pacific, Alaska, Hawaii, or UTC** (the web portal has the
 same US/UTC choices plus more). If time hasn't synced it shows `waiting for
 time` / `NTP not synced`. The lower viewport types and replays thoughts exactly
 like Mode 2, and the clock continues ticking during the sleep screensaver.
+It also shows a small **next-thought countdown** (`Next thought in 12 min`, or
+`Groq requests are paused`). When the **CLOCK CHIME** setting is on and the
+device is awake, the top of each local hour shows a brief canned per-hour
+chime with the current time, local forecast, any active alert, and the next
+thought countdown for ~12 seconds (no Groq request), then returns to the
+current screen.
 
 ### Mode 4 — NWS forecast + replaying thought
 Another upper-panel mode using the same lower replaying-thought viewport:
@@ -185,6 +193,11 @@ The sleep window can run only the calm subset (**DEEP STARS, GALAXY, SONAR,
 SPOTLIGHT, GEARS**) at dimmed backlight, rotate them every 2–20 minutes, or use
 CANNED/MIX as described in **Page 6** below. Sleep visuals never consume Groq
 requests and weather/forecast fetching continues.
+
+NWS alerts: when a new alert arrives while awake, a one-time alert notice is
+shown (max **2 per 24 hours**, stored in NVS so reboots don't reset it); the
+header red `!` stays while any alert is active. Clearing alerts resets the
+announcement memory.
 
 Switching modes while a thought is on screen immediately re-renders that
 thought in the new mode; the next scheduled thought follows the same rhythm.
@@ -231,6 +244,10 @@ Six pages, with a split **BACK | NEXT** bar at the bottom:
 1. **SLEEP SCREEN** — `<` / `>` cycles **CANNED** (typed sleep thoughts),
    **VISUAL** (calm savers below the header), or **MIX** (alternating savers
    and occasional canned thoughts; default).
+2. **CLOCK CHIME** — ON/OFF (local hourly canned time/weather/alert notice).
+3. **PAUSE GROQ** — ON/OFF (pauses scheduled Groq requests; weather/NWS and
+   local animations keep running). Entering Settings already pauses Groq
+   while open.
 
 **BACK** goes to the previous page, or closes settings from page 1. **NEXT**
 cycles pages. The keypad has 0–9, `.`, `-`, DEL, CLR, CANCEL, OK and validates

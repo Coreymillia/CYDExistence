@@ -33,6 +33,8 @@ Settings loadSettings() {
     s.clockSeconds = p.getBool("clksec", true);
     s.clockShowUtc = p.getBool("clkutc", true);
     s.sleepStyle = p.getUChar("sleepst", 2);
+    s.clockChime = p.getBool("chime", true);
+    s.pauseGroq = p.getBool("pauseG", false);
     s.latitude = p.getString("lat", "");
     s.longitude = p.getString("lon", "");
     p.end();
@@ -78,6 +80,8 @@ void saveSettings(const Settings& s) {
     p.putBool("clksec", s.clockSeconds);
     p.putBool("clkutc", s.clockShowUtc);
     p.putUChar("sleepst", s.sleepStyle);
+    p.putBool("chime", s.clockChime);
+    p.putBool("pauseG", s.pauseGroq);
     p.putString("lat", s.latitude);
     p.putString("lon", s.longitude);
     p.end();

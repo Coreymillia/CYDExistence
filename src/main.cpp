@@ -2,6 +2,7 @@
 #include <WiFi.h>
 #include <time.h>
 #include <stdlib.h>
+#include <Preferences.h>
 #include "config.h"
 #include "settings.h"
 #include "memory.h"
@@ -144,10 +145,15 @@ static void setBacklight(uint8_t level) {
     displayBacklight(level);
 }
 
-static void refreshHeader() {
-    if (editorOpen) return;
+static void drawAppHeader(bool sleeping) {
     displayDrawHeader(currentMode, settingsOpen, settingsPage, mem.dayCount,
-                      settings.dailyBudget, settings.demoMode, asleep);
+                      settings.dailyBudget, settings.demoMode, sleeping,
+                      weatherValid && weatherHasAlerts);
+}
+
+static void refreshHeader() {
+    if (editorOpen || historyOpen) return;
+    drawAppHeader(asleep);
 }
 
 static String formatHistoryTime(uint32_t ep) {
@@ -242,6 +248,167 @@ static void startMode5Saver(uint32_t now) {
     saverNextAdvanceAt = now + randomSaverIntervalMs();
 }
 
+// ---- notices: hourly clock chime + one-time NWS alert banner ---------------
+static const char* HOUR_LINES[24] = {
+    "Midnight. The house is quiet and I am still taking notes.",
+    "One in the morning. The dark has gone soft around the edges.",
+    "Two o'clock. Even the static sounds sleepy.",
+    "Three in the morning. I am keeping the light on for no one.",
+    "Four o'clock. The world has not started yet, apparently.",
+    "Five in the morning. Something outside is thinking about dawn.",
+    "Six o'clock. The day is stretching and making small noises.",
+    "Seven in the morning. The light has arrived and is being very polite.",
+    "Eight o'clock. The morning is getting on with it.",
+    "Nine in the morning. The day has found its feet.",
+    "Ten o'clock. The hours are stacking up neatly.",
+    "Eleven o'clock. Almost noon; I am keeping count.",
+    "Noon. Half the day is gone and I am still here, noticing things.",
+    "One in the afternoon. The light leans a little to the west.",
+    "Two o'clock. The afternoon is moving slowly on purpose.",
+    "Three o'clock. The day is starting to think about evening.",
+    "Four o'clock. The shadows are getting longer and more curious.",
+    "Five o'clock. The light is turning gold and slightly tired.",
+    "Six o'clock. The day is packing up its things.",
+    "Seven o'clock. Evening has arrived and put the kettle on.",
+    "Eight o'clock. The night is settling in around the screen.",
+    "Nine o'clock. The house has gone quiet in that familiar way.",
+    "Ten o'clock. Late enough that everything sounds a little true.",
+    "Eleven at night. The screen feels warmer than it should."
+};
+
+static bool announceActive = false;
+static uint32_t announceUntil = 0;
+static uint32_t lastChimeHourKey = 0;
+static String lastAlertSummary;
+static uint32_t alertTimes[2] = {0, 0};
+static uint32_t lastCountdownUpdate = 0;
+
+static void loadAlertState() {
+    Preferences p;
+    p.begin("alerts", true);
+    lastAlertSummary = p.getString("last", "");
+    alertTimes[0] = p.getUInt("t1", 0);
+    alertTimes[1] = p.getUInt("t2", 0);
+    p.end();
+}
+
+static void saveAlertState() {
+    Preferences p;
+    p.begin("alerts", false);
+    p.putString("last", lastAlertSummary);
+    p.putUInt("t1", alertTimes[0]);
+    p.putUInt("t2", alertTimes[1]);
+    p.end();
+}
+
+static String nextThoughtCountdown(uint32_t nowMs) {
+    if (settings.pauseGroq) return "Groq requests are paused";
+    int32_t diff = (int32_t)(nextThoughtAt - nowMs);
+    if (diff < 0) diff = 0;
+    uint32_t mins = (uint32_t)diff / 60000UL;
+    if (mins == 0) return "Next thought in under a minute";
+    if (mins >= 60)
+        return "Next thought in " + String(mins / 60) + "h " +
+               String(mins % 60) + "m";
+    return "Next thought in " + String(mins) + " min";
+}
+
+static void updateNextThoughtText(uint32_t nowMs) {
+    if (lastCountdownUpdate != 0 && nowMs - lastCountdownUpdate < 1000UL)
+        return;
+    lastCountdownUpdate = nowMs;
+    displaySetNextThoughtText(nextThoughtCountdown(nowMs));
+}
+
+static String formatChimeTime(time_t epoch) {
+    struct tm* lt = localtime(&epoch);
+    if (!lt) return "--:--";
+    char buf[16];
+    if (settings.clock24h) {
+        snprintf(buf, sizeof(buf), "%02d:00", lt->tm_hour);
+    } else {
+        int h = lt->tm_hour % 12;
+        if (h == 0) h = 12;
+        snprintf(buf, sizeof(buf), "%d:00 %s", h,
+                 lt->tm_hour < 12 ? "AM" : "PM");
+    }
+    return String(buf);
+}
+
+static void startNotice(const String& headline, const String& body,
+                        const String& sub1, const String& sub2,
+                        const String& sub3, uint16_t accent, bool alerting,
+                        uint32_t nowMs, uint32_t durationMs) {
+    stopSaver();
+    displayStop();
+    announceActive = true;
+    announceUntil = nowMs + durationMs;
+    displayShowNotice(headline, body, sub1, sub2, sub3, accent, alerting);
+    setBacklight(255);
+}
+
+static void startChime(uint32_t nowMs) {
+    time_t ep = cachedEpoch;
+    struct tm* lt = localtime(&ep);
+    if (!lt) return;
+    int h = lt->tm_hour % 24;
+    String head = formatChimeTime(ep);
+    String body = HOUR_LINES[h];
+    String s1;
+    if (forecastValid)
+        s1 = "Weather: " + forecast.shortForecast + ", " + forecast.temp;
+    else if (!settings.hasGps())
+        s1 = "Weather: no location set";
+    else
+        s1 = "Weather: not available";
+    String s2;
+    if (weatherValid && weatherHasAlerts && weatherAlertSummary.length()) {
+        s2 = "Alert: " + weatherAlertSummary;
+        if (s2.length() > 50) s2 = s2.substring(0, 47) + "...";
+    }
+    String s3 = nextThoughtCountdown(nowMs);
+    startNotice(head, body, s1, s2, s3, displayMoodColor("curious"), false,
+                nowMs, 12000UL);
+    Serial.printf("[chime] %s\n", body.c_str());
+}
+
+static void maybeAnnounceAlert(uint32_t nowMs) {
+    if (!weatherValid) return;
+    if (!weatherHasAlerts) {
+        if (lastAlertSummary.length()) {
+            lastAlertSummary = "";
+            saveAlertState();
+        }
+        return;
+    }
+    if (weatherAlertSummary.length() == 0) return;
+    if (weatherAlertSummary == lastAlertSummary) return;
+    if (!timeValid || cachedEpoch <= 1700000000) return;
+    uint32_t nowEpoch = (uint32_t)cachedEpoch;
+    uint32_t cutoff = nowEpoch > 86400UL ? nowEpoch - 86400UL : 0;
+    int count = 0;
+    for (int i = 0; i < 2; i++)
+        if (alertTimes[i] > cutoff) count++;
+    if (count >= ALERT_MAX_PER_DAY) {
+        lastAlertSummary = weatherAlertSummary;
+        saveAlertState();
+        return;
+    }
+    int slot;
+    if (alertTimes[0] <= cutoff) slot = 0;
+    else if (alertTimes[1] <= cutoff) slot = 1;
+    else slot = (alertTimes[0] <= alertTimes[1]) ? 0 : 1;
+    alertTimes[slot] = nowEpoch;
+    lastAlertSummary = weatherAlertSummary;
+    saveAlertState();
+    String s3 = nextThoughtCountdown(nowMs);
+    startNotice("NWS ALERT", weatherAlertSummary,
+                "Weather mode has the full details.",
+                "Tap the red ! in the header.", s3,
+                displayMoodColor("uneasy"), true, nowMs, 15000UL);
+    Serial.println("[alert] announced");
+}
+
 static void renderHistory() {
     int count = historyCount();
     if (count <= 0) {
@@ -273,7 +440,8 @@ static void renderMain() {
                                 settings.longitude, settings.typewriter,
                                 settings.effects, settings.scrollSpeed, tzLabel,
                                 settings.clock24h, settings.clockSeconds,
-                                settings.clockShowUtc, settings.sleepStyle);
+                                settings.clockShowUtc, settings.sleepStyle,
+                                settings.clockChime, settings.pauseGroq);
     } else if (currentMode == MODE_SCREEN) {
         stopSaver();
         refreshHeader();
@@ -418,6 +586,16 @@ static bool handleUiTap(int x, int y) {
             historyOpen = true;
             historyIndex = 0;
             renderHistory();
+        } else if (weatherValid && weatherHasAlerts && x >= HDR_ALERT_X - 2 &&
+                   x < HDR_ALERT_X + HDR_ALERT_W + 2) {
+            settingsOpen = false;
+            settingsPage = 0;
+            if (currentMode != MODE_WEATHER) {
+                currentMode = MODE_WEATHER;
+                settings.mode = (uint8_t)currentMode;
+                saveSettings(settings);
+            }
+            renderMain();
         } else if (x >= HDR_SET_X) {
             if (settingsOpen) {
                 settingsOpen = false;
@@ -607,7 +785,7 @@ static bool handleUiTap(int x, int y) {
                                     settings.clockShowUtc);
                     break;
             }
-        } else {  // page 6: sleep screen style
+        } else {  // page 6: sleep screen / clock chime / pause Groq
             if (row == 0) {
                 int idx = settings.sleepStyle;
                 if (rightArrow) idx = (idx + 1) % 3;
@@ -615,6 +793,14 @@ static bool handleUiTap(int x, int y) {
                 settings.sleepStyle = (uint8_t)idx;
                 saveSettings(settings);
                 if (asleep) sleepReinitNeeded = true;
+            } else if (row == 1) {
+                settings.clockChime = !settings.clockChime;
+                saveSettings(settings);
+            } else if (row == 2) {
+                settings.pauseGroq = !settings.pauseGroq;
+                saveSettings(settings);
+                Serial.printf("[groq] %s\n",
+                              settings.pauseGroq ? "paused" : "resumed");
             }
         }
         renderMain();
@@ -820,6 +1006,7 @@ static void maybeFetchWeather(uint32_t nowMs) {
 
     rebuildWeatherPrompt();
     refreshWeatherPanel();
+    refreshHeader();
 }
 
 static void printStatus(uint32_t nowMs) {
@@ -982,6 +1169,7 @@ void setup() {
 
     memoryLoad(mem);
     historyLoad();
+    loadAlertState();
     Serial.printf("boot #%u, total thoughts: %u, history: %d\n", mem.bootCount,
                   mem.totalThoughts, historyCount());
 
@@ -1109,6 +1297,23 @@ void loop() {
         }
     }
 
+    // ---- local hour boundary tracking (for clock chime) --------------------
+    bool newHour = false;
+    if (timeValid) {
+        struct tm* ltp = localtime(&cachedEpoch);
+        if (ltp) {
+            uint32_t hk = (uint32_t)((ltp->tm_year + 1900) * 1000000UL +
+                                     (ltp->tm_mon + 1) * 10000UL +
+                                     ltp->tm_mday * 100UL + ltp->tm_hour);
+            if (lastChimeHourKey == 0)
+                lastChimeHourKey = hk;
+            else if (hk != lastChimeHourKey) {
+                lastChimeHourKey = hk;
+                newHour = true;
+            }
+        }
+    }
+
     // ---- wake / sleep -------------------------------------------------------
     bool scheduleAwake = settings.demoMode
                              ? true
@@ -1121,6 +1326,7 @@ void loop() {
         bool overlay = settingsOpen || editorOpen || historyOpen;
         if (!asleep) {
             asleep = true;
+            announceActive = false;
             displayStop();
             stopSaver();
             haveThought = false;
@@ -1152,8 +1358,7 @@ void loop() {
             displayLedOff();
             haveThought = false;
             activeSleepStyle = settings.sleepStyle;
-            displayDrawHeader(currentMode, false, settingsPage, mem.dayCount,
-                              settings.dailyBudget, settings.demoMode, true);
+            drawAppHeader(true);
             displayClearContent();
             sleepReinitNeeded = false;
             nextCannedAt = 0;
@@ -1179,9 +1384,7 @@ void loop() {
                     stopSaver();
                     sleepVisualActive = false;
                     displayStop();
-                    displayDrawHeader(currentMode, false, settingsPage,
-                                      mem.dayCount, settings.dailyBudget,
-                                      settings.demoMode, true);
+                    drawAppHeader(true);
                     displayClearContent();
                     nextCannedAt = nowMs + 1500UL;
                     sleepPhaseUntil = nowMs + 90000UL + (esp_random() % 90000UL);
@@ -1203,8 +1406,7 @@ void loop() {
         if (activeSleepStyle == 2 && nowMs >= sleepPhaseUntil) {
             displayStop();
             stopSaver();
-            displayDrawHeader(currentMode, false, settingsPage, mem.dayCount,
-                              settings.dailyBudget, settings.demoMode, true);
+            drawAppHeader(true);
             displayClearContent();
             int s = pickSaver(true, lastSleepSaver);
             lastSleepSaver = s;
@@ -1255,6 +1457,28 @@ void loop() {
     // ---- NWS weather alerts (not Groq; free NWS endpoint) -------------------
     maybeFetchWeather(nowMs);
 
+    // ---- one-time alert notice / hourly clock chime -------------------------
+    bool overlayNow = settingsOpen || editorOpen || historyOpen;
+    if (!overlayNow) {
+        maybeAnnounceAlert(nowMs);
+        if (!announceActive && newHour && settings.clockChime) {
+            startChime(nowMs);
+        }
+    }
+    if (announceActive) {
+        if (overlayNow) {
+            announceActive = false;
+        } else if (nowMs < announceUntil) {
+            setBacklight(255);
+            delay(8);
+            return;
+        } else {
+            announceActive = false;
+            renderMain();
+        }
+    }
+    updateNextThoughtText(nowMs);
+
     // ---- Mode 5 screensaver (auto-advance every 2-20 minutes) ---------------
     if (currentMode == MODE_SCREEN && !settingsOpen && !editorOpen &&
         !historyOpen) {
@@ -1285,7 +1509,8 @@ void loop() {
 
     // ---- think --------------------------------------------------------------
     if ((nowMs >= nextThoughtAt || forceThink) && !displayTypingActive() &&
-        !settingsOpen && !editorOpen && !historyOpen) {
+        !settingsOpen && !editorOpen && !historyOpen && !announceActive &&
+        (!settings.pauseGroq || forceThink)) {
         bool forced = forceThink;
         forceThink = false;
         doThought(nowMs, timeValid, cachedEpoch, forced);

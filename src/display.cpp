@@ -532,7 +532,7 @@ static void drawGear(int cx, int cy, uint16_t c) {
 
 void displayDrawHeader(int mode, bool settingsActive, int settingsPage,
                        uint16_t used, uint16_t budget, bool demoMode,
-                       bool sleeping) {
+                       bool sleeping, bool alertActive) {
     gfx->fillRect(0, 0, SCREEN_W, HEADER_H, bgColor);
     gfx->drawFastHLine(0, HEADER_H - 1, SCREEN_W, HDR_LINE);
 
@@ -552,10 +552,10 @@ void displayDrawHeader(int mode, bool settingsActive, int settingsPage,
 
     char label[20];
     if (settingsActive) {
-        snprintf(label, sizeof(label), "SET %d/%d", settingsPage + 1,
+        snprintf(label, sizeof(label), "S%d/%d", settingsPage + 1,
                  SETTINGS_PAGES);
     } else {
-        snprintf(label, sizeof(label), "MODE %d", mode);
+        snprintf(label, sizeof(label), "M%d", mode);
     }
     int tw = (int)strlen(label) * 12;
     gfx->setTextSize(2);
@@ -563,12 +563,12 @@ void displayDrawHeader(int mode, bool settingsActive, int settingsPage,
     gfx->setCursor((SCREEN_W - tw) / 2, 6);
     gfx->print(label);
 
-    // request counter, right before the gear
+    // condensed request counter (just the count), right before the gear
     char counter[16];
     if (demoMode) {
         snprintf(counter, sizeof(counter), "DEMO");
     } else {
-        snprintf(counter, sizeof(counter), "%u/%u", used, budget);
+        snprintf(counter, sizeof(counter), "%u", used);
     }
     uint16_t cc = HDR_ICON;
     if (!demoMode && budget > 0) {
@@ -585,12 +585,21 @@ void displayDrawHeader(int mode, bool settingsActive, int settingsPage,
 
     drawGear(HDR_SET_X + 24, midY, settingsActive ? HDR_ACTIVE : HDR_ICON);
 
-    // sleep indicator: small crescent moon between the label and counter
+    // red NWS alert indicator (tap it to jump to Mode 4)
+    if (alertActive) {
+        gfx->fillCircle(200, 14, 7, RGB565(235, 60, 50));
+        gfx->setTextSize(1);
+        gfx->setTextColor(0xFFFF);
+        gfx->setCursor(197, 10);
+        gfx->print("!");
+    }
+
+    // sleep indicator: small crescent moon
     if (sleeping) {
         uint16_t moon = RGB565(150, 190, 255);
-        gfx->fillCircle(212, 14, 6, moon);
-        gfx->fillCircle(216, 12, 5, bgColor);
-        gfx->fillCircle(222, 8, 1, moon);
+        gfx->fillCircle(224, 14, 6, moon);
+        gfx->fillCircle(228, 12, 5, bgColor);
+        gfx->fillCircle(233, 8, 1, moon);
     }
 }
 
@@ -684,7 +693,8 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                              bool typewriterOn, bool effectsOn,
                              uint8_t scrollSpeed, const String& tzLabel,
                              bool clock24On, bool clockSecOn,
-                             bool clockUtcOn, uint8_t sleepStyle) {
+                             bool clockUtcOn, uint8_t sleepStyle,
+                             bool clockChimeOn, bool pauseGroqOn) {
     displayStop();
     gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
 
@@ -741,16 +751,18 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
     } else {
         drawAdjustRow(SET_ROW_Y + 0 * SET_ROW_GAP, "SLEEP SCREEN",
                       String(displaySleepStyleName(sleepStyle)), false);
+        drawButtonBox(SET_ROW_X, SET_ROW_Y + 1 * SET_ROW_GAP, SET_ROW_W,
+                      SET_ROW_H, "CLOCK CHIME", clockChimeOn ? "ON" : "OFF",
+                      false, clockChimeOn);
+        drawButtonBox(SET_ROW_X, SET_ROW_Y + 2 * SET_ROW_GAP, SET_ROW_W,
+                      SET_ROW_H, "PAUSE GROQ", pauseGroqOn ? "ON" : "OFF",
+                      false, pauseGroqOn);
         gfx->setTextSize(1);
         gfx->setTextColor(BTN_BORDER);
-        gfx->setCursor(14, 76);
-        gfx->print("CANNED: typed sleep thoughts");
-        gfx->setCursor(14, 90);
-        gfx->print("VISUAL: calm screensavers");
-        gfx->setCursor(14, 104);
-        gfx->print("MIX: both, alternating");
-        gfx->setCursor(14, 120);
-        gfx->print("Mode 5 auto-advances every 2-20 min.");
+        gfx->setCursor(14, 148);
+        gfx->print("Sleep: CANNED / VISUAL / MIX");
+        gfx->setCursor(14, 160);
+        gfx->print("Mode 5 advances every 2-20 min.");
         gfx->setTextSize(2);
     }
     drawSettingsBottomBar();
@@ -2109,6 +2121,90 @@ static void updateMode1(uint32_t now) {
     }
 }
 
+// ---- notices (clock chime / NWS alert) -------------------------------------
+static String clockNextText;
+
+void displaySetNextThoughtText(const String& text) {
+    clockNextText = text;
+}
+
+static void drawNoticeWrapped(const String& text, int yStart, uint8_t size,
+                              int maxChars, int maxLines, int lineHpx,
+                              uint16_t color) {
+    if (text.length() == 0) return;
+    gfx->setTextSize(size);
+    gfx->setTextColor(color);
+    int charWpx = 6 * size;
+    int len = text.length();
+    int pos = 0, line = 0, y = yStart;
+    while (pos < len && line < maxLines) {
+        int take = len - pos;
+        if (take > maxChars) take = maxChars;
+        if (pos + take < len) {
+            int sp = -1;
+            for (int k = take - 1; k > 0; k--) {
+                if (text.charAt(pos + k) == ' ') {
+                    sp = k;
+                    break;
+                }
+            }
+            if (sp > 0) take = sp;
+        }
+        String seg = text.substring(pos, pos + take);
+        seg.trim();
+        if (seg.length() > 0) {
+            int w = (int)seg.length() * charWpx;
+            gfx->setCursor((SCREEN_W - w) / 2, y);
+            gfx->print(seg);
+        }
+        pos += take;
+        while (pos < len && text.charAt(pos) == ' ') pos++;
+        y += lineHpx;
+        line++;
+    }
+}
+
+void displayShowNotice(const String& headline, const String& body,
+                       const String& sub1, const String& sub2,
+                       const String& sub3, uint16_t accent, bool alerting) {
+    displayStop();
+    gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
+
+    uint8_t hs = 4;
+    int hw = (int)headline.length() * 24;
+    if (hw > SCREEN_W - 16) {
+        hs = 3;
+        hw = (int)headline.length() * 18;
+    }
+    if (hw > SCREEN_W - 16) {
+        hs = 2;
+        hw = (int)headline.length() * 12;
+    }
+    gfx->setTextSize(hs);
+    gfx->setTextColor(accent);
+    gfx->setCursor((SCREEN_W - hw) / 2, 36);
+    gfx->print(headline);
+
+    uint16_t bodyColor = alerting ? accent : textColorForMood("calm");
+    drawNoticeWrapped(body, 80, 2, 24, 4, 22, bodyColor);
+
+    gfx->setTextSize(1);
+    gfx->setTextColor(HDR_ICON);
+    if (sub1.length()) {
+        gfx->setCursor(10, 174);
+        gfx->print(sub1.length() > 50 ? sub1.substring(0, 50) : sub1);
+    }
+    if (sub2.length()) {
+        gfx->setCursor(10, 188);
+        gfx->print(sub2.length() > 50 ? sub2.substring(0, 50) : sub2);
+    }
+    if (sub3.length()) {
+        gfx->setCursor(10, 202);
+        gfx->print(sub3.length() > 50 ? sub3.substring(0, 50) : sub3);
+    }
+    gfx->setTextSize(2);
+}
+
 // ---- mode 4 NWS forecast panel ---------------------------------------------
 static bool wxValid = false;
 static String wxHeadline, wxDetail, wxWind, wxNext, wxIconKind, wxAlert;
@@ -2368,8 +2464,17 @@ static void drawClockFace(time_t t) {
         gfx->setTextSize(1);
         gfx->setTextColor(BTN_BORDER);
         int uw = (int)strlen(ubuf) * 6;
-        gfx->setCursor((SCREEN_W - uw) / 2, 110);
+        gfx->setCursor((SCREEN_W - uw) / 2, 108);
         gfx->print(ubuf);
+    }
+    if (clockNextText.length() > 0) {
+        gfx->setTextSize(1);
+        gfx->setTextColor(BTN_BORDER);
+        int nw = (int)clockNextText.length() * 6;
+        if (nw > SCREEN_W - 8) nw = SCREEN_W - 8;
+        gfx->setCursor((SCREEN_W - nw) / 2, 122);
+        gfx->print(clockNextText.length() > 52 ? clockNextText.substring(0, 52)
+                                               : clockNextText);
     }
     gfx->setTextSize(2);
 }

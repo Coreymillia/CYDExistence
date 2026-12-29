@@ -59,6 +59,8 @@
 #define HDR_BACK_W 48
 #define HDR_FWD_W  48   // forward button spans HDR_BACK_W .. HDR_BACK_W+HDR_FWD_W
 #define HDR_SET_X  272
+#define HDR_ALERT_X 188
+#define HDR_ALERT_W 26
 
 // Settings rows
 #define SET_ROW_X    10
@@ -109,6 +111,7 @@
 #define RECENT_THOUGHTS   5
 #define MAX_WONDERS       3
 #define WONDER_TTL_THOUGHTS 10
+#define ALERT_MAX_PER_DAY 2
 
 // Modes
 #define MODE_CALM  1

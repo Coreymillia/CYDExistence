@@ -252,6 +252,12 @@ static String pageForm(const Settings& cur) {
     h += "</select>";
     h += "<div class='hint'>CANNED = typed sleep thoughts; VISUAL = calm "
          "screensavers; MIX = both alternating.</div>";
+    h += String("<label class='chk'><input type='checkbox' name='chime' ") +
+         (cur.clockChime ? "checked" : "") +
+         "> Hourly clock chime (local, canned, no Groq)</label>";
+    h += String("<label class='chk'><input type='checkbox' name='pausegroq' ") +
+         (cur.pauseGroq ? "checked" : "") +
+         "> Pause Groq requests</label>";
 
     h += "<button type='submit'>Save &amp; restart</button>";
     h += "<button type='submit' class='secondary' formaction='/skip' "
@@ -303,6 +309,8 @@ static Settings settingsFromForm(const Settings& base, bool forceDemo) {
     if (server.hasArg("sleepstyle")) {
         s.sleepStyle = (uint8_t)constrain(server.arg("sleepstyle").toInt(), 0, 2);
     }
+    s.clockChime = server.hasArg("chime");
+    s.pauseGroq = server.hasArg("pausegroq");
     s.demoMode = forceDemo ? true : server.hasArg("demo");
     s.invertDisplay = server.hasArg("invert");
     s.colorSwap = server.hasArg("rgbswap");

@@ -24,6 +24,8 @@ struct Settings {
     bool clockSeconds = true;
     bool clockShowUtc = true;
     uint8_t sleepStyle = 2;    // 0 canned, 1 visual, 2 mix
+    bool clockChime = true;    // local hourly clock chime
+    bool pauseGroq = false;    // manual pause of Groq requests
     String latitude;           // decimal degrees, empty = not set
     String longitude;
 
