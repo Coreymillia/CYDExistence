@@ -313,6 +313,19 @@ Six pages, with a split **BACK | NEXT** bar at the bottom:
 3. **PAUSE GROQ** — ON/OFF (pauses scheduled Groq requests; weather/NWS and
    local animations keep running). Entering Settings already pauses Groq
    while open.
+4. **PLAYBACK** — ON/OFF (default ON). While awake and waiting for the next
+   Groq thought, plays the incoming message first, then each previous message
+   from the saved history newest → oldest, one after another, instead of
+   looping the latest message forever. It stops on the oldest saved message
+   until a new thought arrives; a new thought immediately interrupts playback
+   and starts the sequence again from the new message. Works in all modes
+   (Mode 6 replays each older message through the scene bubble too). Works
+   with TYPEWRITER ON or OFF. When a genuinely new thought arrives, a small
+   mood-colored dot pulses briefly in the empty header gap between the mode
+   label and the alert/sleep icons as a subtle new-message cue. Playback only
+   reads local NVS history (16 messages) and makes no Groq requests. While
+   asleep, playback is suspended so sleep screensavers keep their normal
+   behavior.
 
 **BACK** goes to the previous page, or closes settings from page 1. **NEXT**
 cycles pages. The keypad has 0–9, `.`, `-`, DEL, CLR, CANCEL, OK and validates

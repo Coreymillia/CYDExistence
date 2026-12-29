@@ -66,6 +66,9 @@ static Arduino_GFX* sceneGfx = nullptr;
 static bool sceneActive = false;
 static bool sceneAnimate = true;
 static bool sceneTypewriter = true;
+static bool sceneOneShot = false;
+static bool sceneDue = false;
+static bool sceneDueSignaled = false;
 static uint16_t sceneAccent = 0xFFFF;
 
 static String sceneThought;
@@ -546,11 +549,18 @@ static void updateSpeech(uint32_t now) {
             break;
         case SC_FINAL:
             if (now >= sceneFinalHoldUntil) {
-                // Replay from the top after the final pause, like Modes 2-5.
-                scenePos = 0;
-                buildChunk();
-                sceneAnimate = true;
-                beginChunk(now);
+                if (sceneOneShot) {
+                    if (!sceneDueSignaled) {
+                        sceneDue = true;
+                        sceneDueSignaled = true;
+                    }
+                } else {
+                    // Replay from the top after the final pause, like Modes 2-5.
+                    scenePos = 0;
+                    buildChunk();
+                    sceneAnimate = true;
+                    beginChunk(now);
+                }
             }
             break;
         default:
@@ -641,6 +651,8 @@ void sceneStart(const String& text, const String& mood, uint32_t now,
     sceneLineCount = 0;
     sceneChunkChars = 0;
     scenePhase = SC_IDLE;
+    sceneDue = false;
+    sceneDueSignaled = false;
 
     nextBlinkAt = now + 1800 + (esp_random() % 2200);
     blinkUntil = 0;
@@ -678,9 +690,19 @@ void sceneStop() {
     sceneLineCount = 0;
     sceneChunkChars = 0;
     sceneReveal = 0;
+    sceneDue = false;
+    sceneDueSignaled = false;
 }
 
 bool sceneTypingActive() {
     if (!sceneActive) return false;
     return scenePhase == SC_POP || scenePhase == SC_TYPING;
+}
+
+void sceneSetOneShot(bool on) { sceneOneShot = on; }
+
+bool sceneTakePlaybackDue() {
+    if (!sceneDue) return false;
+    sceneDue = false;
+    return true;
 }

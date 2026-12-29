@@ -143,6 +143,69 @@ static bool clk24h = false;
 static bool clkSeconds = true;
 static bool clkShowUtc = true;
 
+// ---- playback mode / one-shot display cycles -------------------------------
+static bool playbackOneShot = false;
+static bool playbackDue = false;
+static bool playbackDueSignaled = false;
+static uint32_t playbackReadyAt = 0;
+
+static void signalPlaybackDue() {
+    if (playbackOneShot && !playbackDueSignaled) {
+        playbackDue = true;
+        playbackDueSignaled = true;
+    }
+}
+
+void displaySetPlayback(bool on) {
+    playbackOneShot = on;
+    sceneSetOneShot(on);
+}
+
+bool displayTakePlaybackDue() {
+    if (!playbackDue) return false;
+    playbackDue = false;
+    return true;
+}
+
+// Subtle new-live-thought pulse in the empty gap of the header.
+static bool newHintActive = false;
+static bool newHintDrawn = false;
+static uint32_t newHintStart = 0, newHintUntil = 0;
+static uint16_t newHintColor = 0xFFFF;
+static int8_t newHintPhase = -1;
+
+static void clearNewHintDot() {
+    if (newHintDrawn) {
+        gfx->fillRect(178, 11, 9, 7, bgColor);
+        newHintDrawn = false;
+    }
+    newHintPhase = -1;
+}
+
+void displayNewThoughtHint(const String& mood) {
+    newHintColor = displayMoodColor(mood);
+    newHintStart = millis();
+    newHintUntil = newHintStart + 2600UL;
+    newHintActive = true;
+    newHintDrawn = false;
+    newHintPhase = -1;
+}
+
+static void updateNewThoughtHint(uint32_t now) {
+    if (!newHintActive) return;
+    if ((int32_t)(now - newHintUntil) >= 0) {
+        clearNewHintDot();
+        newHintActive = false;
+        return;
+    }
+    int phase = (int)((now - newHintStart) / 320UL) % 3;
+    if (phase == newHintPhase) return;
+    if (newHintDrawn) gfx->fillRect(178, 11, 9, 7, bgColor);
+    newHintPhase = (int8_t)phase;
+    gfx->fillCircle(182, 14, phase == 0 ? 2 : 1, newHintColor);
+    newHintDrawn = true;
+}
+
 void displaySetClock(bool use24h, bool showSeconds, bool showUtc) {
     clk24h = use24h;
     clkSeconds = showSeconds;
@@ -751,7 +814,8 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                              uint8_t scrollSpeed, const String& tzLabel,
                              bool clock24On, bool clockSecOn,
                              bool clockUtcOn, uint8_t sleepStyle,
-                             bool clockChimeOn, bool pauseGroqOn) {
+                             bool clockChimeOn, bool pauseGroqOn,
+                             bool playbackOn) {
     displayStop();
     gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
 
@@ -814,13 +878,9 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
         drawButtonBox(SET_ROW_X, SET_ROW_Y + 2 * SET_ROW_GAP, SET_ROW_W,
                       SET_ROW_H, "PAUSE GROQ", pauseGroqOn ? "ON" : "OFF",
                       false, pauseGroqOn);
-        gfx->setTextSize(1);
-        gfx->setTextColor(BTN_BORDER);
-        gfx->setCursor(14, 148);
-        gfx->print("Sleep: CANNED / VISUAL / MIX");
-        gfx->setCursor(14, 160);
-        gfx->print("Mode 5 advances every 2-20 min.");
-        gfx->setTextSize(2);
+        drawButtonBox(SET_ROW_X, SET_ROW_Y + 3 * SET_ROW_GAP, SET_ROW_W,
+                      SET_ROW_H, "PLAYBACK", playbackOn ? "ON" : "OFF",
+                      false, playbackOn);
     }
     drawSettingsBottomBar();
 }
@@ -1040,6 +1100,11 @@ void displayClearAll(int mode) {
 
 void displayStop() {
     sceneStop();
+    playbackDue = false;
+    playbackDueSignaled = false;
+    playbackReadyAt = 0;
+    newHintActive = false;
+    clearNewHintDot();
     hideCursor();
     typingActive = false;
     replayTyping = false;
@@ -1622,6 +1687,10 @@ static void updateMode2(uint32_t now) {
 
     bool needBlit = false;
     if (optTypewriter) {
+        if (playbackOneShot) {
+            if (now >= mode2PauseUntil) signalPlaybackDue();
+            return;
+        }
         if (wrappedLen > 0 && now >= mode2PauseUntil) {
             // Replay: clear the viewport and retype the same message from the top.
             replayTyping = true;
@@ -1647,12 +1716,16 @@ static void updateMode2(uint32_t now) {
             if (scrollAtBottom) {
                 textScrolling = false;
                 if (now >= scrollHoldUntil) {
-                    scrollOffset = 0;
-                    scrollAtBottom = false;
-                    scrollAccum = 0;
-                    lastScrollUpdate = now;
-                    scrollHoldUntil = now + 700;
-                    needBlit = true;
+                    if (playbackOneShot) {
+                        signalPlaybackDue();
+                    } else {
+                        scrollOffset = 0;
+                        scrollAtBottom = false;
+                        scrollAccum = 0;
+                        lastScrollUpdate = now;
+                        scrollHoldUntil = now + 700;
+                        needBlit = true;
+                    }
                 }
             } else if (now < scrollHoldUntil) {
                 lastScrollUpdate = now;
@@ -1681,6 +1754,7 @@ static void updateMode2(uint32_t now) {
             lastScrollUpdate = now;
             scrollAccum = 0;
             textScrolling = false;
+            if (playbackOneShot && now >= mode2PauseUntil) signalPlaybackDue();
         }
     }
 
@@ -1988,6 +2062,7 @@ static void updateMode1Overflow(uint32_t now) {
             textScrolling = false;
             hideCursor();
             m1HoldUntil = now + (optTypewriter ? mode2HoldMs() : 0UL);
+            if (optTypewriter) playbackReadyAt = m1HoldUntil;
             if (!optTypewriter) {
                 m1ScrollOffset = 0;
                 m1ScrollAccum = 0;
@@ -2002,6 +2077,11 @@ static void updateMode1Overflow(uint32_t now) {
 
     if (optTypewriter) {
         if (now >= m1HoldUntil) {
+            if (playbackOneShot) {
+                signalPlaybackDue();
+                runMode1Effects(now);
+                return;
+            }
             replayTyping = true;
             typingActive = false;
             typingFinished = false;
@@ -2029,12 +2109,16 @@ static void updateMode1Overflow(uint32_t now) {
     } else if (m1ScrollAtBottom) {
         textScrolling = false;
         if (now >= m1ScrollHoldUntil) {
-            m1ScrollOffset = 0;
-            m1ScrollAtBottom = false;
-            m1ScrollAccum = 0;
-            m1LastScrollUpdate = now;
-            m1ScrollHoldUntil = now + 700UL;
-            blitMode1Text(idx, thoughtColor, 0);
+            if (playbackOneShot) {
+                signalPlaybackDue();
+            } else {
+                m1ScrollOffset = 0;
+                m1ScrollAtBottom = false;
+                m1ScrollAccum = 0;
+                m1LastScrollUpdate = now;
+                m1ScrollHoldUntil = now + 700UL;
+                blitMode1Text(idx, thoughtColor, 0);
+            }
         }
     } else if (now < m1ScrollHoldUntil) {
         m1LastScrollUpdate = now;
@@ -2064,6 +2148,10 @@ static void updateMode1Overflow(uint32_t now) {
 
 static void updateMode1(uint32_t now) {
     if (!contentActive) return;
+    if (playbackOneShot && playbackReadyAt && !typingActive &&
+        !replayTyping && (int32_t)(now - playbackReadyAt) >= 0) {
+        signalPlaybackDue();
+    }
     if (m1FadeActive && now - m1FadeStart > 1500UL) {
         m1FadeActive = false;
         m1Redraw(thoughtColor, 0);
@@ -2148,6 +2236,7 @@ static void updateMode1(uint32_t now) {
             typingActive = false;
             typingFinished = true;
             finishedAt = now;
+            playbackReadyAt = now + mode2HoldMs();
             cursorX = curX;
             cursorY = curY;
             if (!cursorShown) showCursor();
@@ -2814,7 +2903,8 @@ void displayStartTyping(const String& text, const String& mood, uint32_t now,
             idx = wrappedLen;
             typingActive = false;
             mode2Done = true;
-            mode2PauseUntil = now + 1200;
+            mode2PauseUntil =
+                now + ((playbackOneShot && maxScroll == 0) ? 5000UL : 1200UL);
             scrollHoldUntil = now + 1200;
             hideCursor();
             drawWindowFrame();
@@ -2827,7 +2917,7 @@ void displayStartTyping(const String& text, const String& mood, uint32_t now,
             typingFinished = true;
             mode2Done = true;
             finishedAt = now;
-            mode2PauseUntil = now + 1200;
+            mode2PauseUntil = now + (playbackOneShot ? 5000UL : 1200UL);
             scrollHoldUntil = now + 600;
             idx = wrappedLen;
         }
@@ -2889,7 +2979,8 @@ void displayStartTyping(const String& text, const String& mood, uint32_t now,
             typingFinished = false;
             mode2Done = true;
             finishedAt = 0;
-            mode2PauseUntil = now + 1200;
+            mode2PauseUntil =
+                now + ((playbackOneShot && maxScroll == 0) ? 5000UL : 1200UL);
             scrollHoldUntil = now + 1200;
             hideCursor();
             blitMode2Text(idx);
@@ -2901,7 +2992,7 @@ void displayStartTyping(const String& text, const String& mood, uint32_t now,
             typingFinished = true;
             mode2Done = true;
             finishedAt = now;
-            mode2PauseUntil = now + 1200;
+            mode2PauseUntil = now + (playbackOneShot ? 5000UL : 1200UL);
             scrollHoldUntil = now + 600;
             idx = wrappedLen;
         }
@@ -2919,6 +3010,7 @@ void displayStartTyping(const String& text, const String& mood, uint32_t now,
     wrapText(text);
     m1MaxScroll = m1ComputeMaxScroll();
     m1Overflow = m1MaxScroll > 0;
+    if (!optTypewriter && !m1Overflow) playbackReadyAt = now + 5000UL;
     m1ScrollOffset = 0;
     m1ScrollAccum = 0;
     m1ScrollAtBottom = false;
@@ -2976,7 +3068,11 @@ void displayShowStatic(const String& text, const String& mood, int mode) {
         typingActive = false;
         typingFinished = false;
         mode2Done = true;
-        mode2PauseUntil = now + 1200;
+        mode2PauseUntil =
+            now +
+            ((playbackOneShot && (optTypewriter || maxScroll == 0))
+                 ? 5000UL
+                 : 1200UL);
         scrollReturning = false;
         scrollAtBottom = false;
         scrollHoldUntil = now + 1200;
@@ -3018,7 +3114,11 @@ void displayShowStatic(const String& text, const String& mood, int mode) {
         typingActive = false;
         typingFinished = false;
         mode2Done = true;
-        mode2PauseUntil = now + 1200;
+        mode2PauseUntil =
+            now +
+            ((playbackOneShot && (optTypewriter || maxScroll == 0))
+                 ? 5000UL
+                 : 1200UL);
         scrollReturning = false;
         scrollAtBottom = false;
         scrollHoldUntil = now + 1200;
@@ -3052,18 +3152,27 @@ void displayShowStatic(const String& text, const String& mood, int mode) {
     hideCursor();
     if (m1Overflow) {
         m1FadeActive = false;
-        m1HoldUntil = now + 1200UL;
-        m1ScrollHoldUntil = now + 1200UL;
+        if (playbackOneShot) {
+            m1HoldUntil = now + 5000UL;
+            m1ScrollHoldUntil = now + 5000UL;
+            if (optTypewriter) playbackReadyAt = now + 5000UL;
+        } else {
+            m1HoldUntil = now + 1200UL;
+            m1ScrollHoldUntil = now + 1200UL;
+        }
         blitMode1Text(idx, thoughtColor, 0);
         canvasDirty = false;
     } else {
+        if (playbackOneShot) playbackReadyAt = now + 5000UL;
         m1StartFade(now);
     }
 }
 
 void displayUpdate(uint32_t now) {
+    updateNewThoughtHint(now);
     if (layoutMode == MODE_SCENE && contentActive) {
         sceneUpdate(now);
+        if (sceneTakePlaybackDue()) signalPlaybackDue();
         return;
     }
     if (faceVisible && (int32_t)(now - nextFaceFrame) >= 0) {

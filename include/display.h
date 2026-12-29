@@ -45,7 +45,8 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                              uint8_t scrollSpeed, const String& tzLabel,
                              bool clock24h, bool clockSeconds,
                              bool clockShowUtc, uint8_t sleepStyle,
-                             bool clockChimeOn, bool pauseGroqOn);
+                             bool clockChimeOn, bool pauseGroqOn,
+                             bool playbackOn);
 void displayDrawEditor(const String& title, const String& value);
 const char* displayEditorKeyLabel(int idx);  // 0..15, row-major
 void displayDrawHistory(const String& text, const String& mood,
@@ -65,6 +66,14 @@ void displayStartTyping(const String& text, const String& mood, uint32_t now,
                         int mode);
 void displayShowStatic(const String& text, const String& mood, int mode);
 void displayUpdate(uint32_t now);
+
+// Playback mode: when on, modes signal once after a message's display cycle
+// instead of looping the same text; main advances to the next older memory.
+void displaySetPlayback(bool on);
+bool displayTakePlaybackDue();
+
+// Brief subtle header dot marking a newly arrived live thought.
+void displayNewThoughtHint(const String& mood);
 
 bool displayTypingActive();
 bool displayCursorBlinking();

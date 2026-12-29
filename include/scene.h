@@ -8,3 +8,5 @@ void sceneStart(const String& text, const String& mood, uint32_t now,
 void sceneUpdate(uint32_t now);
 void sceneStop();
 bool sceneTypingActive();
+void sceneSetOneShot(bool on);
+bool sceneTakePlaybackDue();

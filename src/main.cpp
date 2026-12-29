@@ -49,6 +49,7 @@ static int historyIndex = 0;
 static String lastThoughtText;
 static String lastThoughtMood = "calm";
 static bool haveThought = false;
+static int playbackIndex = 0;  // 0 = incoming/latest, 1+ = older history
 
 // ---- weather (NWS) state ---------------------------------------------------
 static String weatherLine;
@@ -497,7 +498,8 @@ static void renderMain() {
                                 settings.effects, settings.scrollSpeed, tzLabel,
                                 settings.clock24h, settings.clockSeconds,
                                 settings.clockShowUtc, settings.sleepStyle,
-                                settings.clockChime, settings.pauseGroq);
+                                settings.clockChime, settings.pauseGroq,
+                                settings.playback);
     } else if (currentMode == MODE_SCREEN) {
         stopSaver();
         refreshHeader();
@@ -1159,7 +1161,7 @@ static bool handleUiTap(int x, int y) {
                                     settings.clockShowUtc);
                     break;
             }
-        } else {  // page 6: sleep screen / clock chime / pause Groq
+        } else {  // page 6: sleep screen / clock chime / pause Groq / playback
             if (row == 0) {
                 int idx = settings.sleepStyle;
                 if (rightArrow) idx = (idx + 1) % 3;
@@ -1175,6 +1177,21 @@ static bool handleUiTap(int x, int y) {
                 saveSettings(settings);
                 Serial.printf("[groq] %s\n",
                               settings.pauseGroq ? "paused" : "resumed");
+            } else if (row == 3) {
+                settings.playback = !settings.playback;
+                saveSettings(settings);
+                displaySetPlayback(asleep ? false : settings.playback);
+                playbackIndex = 0;
+                if (!asleep && historyCount() > 0) {
+                    const HistoryEntry* e = historyGet(0);
+                    if (e) {
+                        lastThoughtText = e->text;
+                        lastThoughtMood = e->mood;
+                        haveThought = true;
+                    }
+                }
+                Serial.printf("[playback] %s\n",
+                              settings.playback ? "on" : "off");
             }
         }
         renderMain();
@@ -1309,10 +1326,12 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
         lastThoughtText = r.thought;
         lastThoughtMood = r.mood;
         haveThought = true;
+        playbackIndex = 0;
         historyAdd(r.thought, r.mood, t > 0 ? (uint32_t)t : 0);
         if (!settingsOpen && !historyOpen && !questionOpen && !chatOpen &&
             !announceActive) {
             displayStartTyping(r.thought, r.mood, nowMs, currentMode);
+            displayNewThoughtHint(r.mood);
         }
         displayMoodLed(r.mood);
         lastThoughtShownAt = nowMs;
@@ -1551,6 +1570,7 @@ void setup() {
     displaySetColors(settings.bgColor, settings.textColor);
     displaySetOptions(settings.typewriter, settings.effects,
                       settings.scrollSpeed);
+    displaySetPlayback(settings.playback);
     displaySetClock(settings.clock24h, settings.clockSeconds,
                     settings.clockShowUtc);
     setenv("TZ", settings.tz.c_str(), 1);
@@ -1736,6 +1756,8 @@ void loop() {
         if (!asleep) {
             asleep = true;
             announceActive = false;
+            displaySetPlayback(false);
+            playbackIndex = 0;
             displayStop();
             stopSaver();
             haveThought = false;
@@ -1884,6 +1906,8 @@ void loop() {
         sleepVisualActive = false;
         sleepReinitNeeded = true;
         activeSleepStyle = 255;
+        displaySetPlayback(settings.playback);
+        playbackIndex = 0;
         displayStop();
         haveThought = false;
         displayLedOff();
@@ -1964,6 +1988,32 @@ void loop() {
 
     // ---- display animation + backlight --------------------------------------
     displayUpdate(nowMs);
+
+    // ---- playback: incoming message, then previous memories newest -> oldest
+    if (settings.playback && haveThought && !settingsOpen && !editorOpen &&
+        !historyOpen && !questionOpen && !chatOpen && !announceActive &&
+        !asleep) {
+        if (displayTakePlaybackDue()) {
+            int nextIdx = playbackIndex + 1;
+            if (nextIdx < historyCount()) {
+                const HistoryEntry* e = historyGet(nextIdx);
+                if (e) {
+                    playbackIndex = nextIdx;
+                    lastThoughtText = e->text;
+                    lastThoughtMood = e->mood;
+                    displayStartTyping(lastThoughtText, lastThoughtMood, nowMs,
+                                       currentMode);
+                    displayMoodLed(lastThoughtMood);
+                    lastThoughtShownAt = nowMs;
+                    Serial.printf("[playback] %d/%d (%s)\n", nextIdx,
+                                  historyCount(), lastThoughtMood.c_str());
+                }
+            } else {
+                Serial.println("[playback] reached oldest");
+            }
+        }
+    }
+
     uint8_t desired;
     if (settingsOpen || editorOpen || historyOpen || displayTypingActive()) {
         desired = 255;
