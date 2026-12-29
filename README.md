@@ -25,24 +25,38 @@ the working display/touch code. Libraries: `GFX Library for Arduino@1.4.7`,
 ## First boot: setup portal
 
 With no settings saved, the device starts a WiFi AP called
-**`CYD-Existence-Setup`** (no password) and shows instructions on screen.
+**`CYD-Existence-Setup`** (no password) and shows instructions on screen,
+plus two big neutral-grey touch buttons: **INVERT ON/OFF** and **SKIP AP**.
 
-1. Join `CYD-Existence-Setup` from a phone.
-2. Open `http://192.168.4.1` (captive portal should pop up; otherwise type it).
-3. Fill in:
-   - **WiFi network (2.4 GHz)** and password
+- **INVERT** flips the panel polarity immediately and saves it — handy if the
+  first flash looks like a negative image.
+- **SKIP AP** bypasses setup: it turns on demo mode and drops straight into the
+  app with mock thoughts. You can configure everything later from the header
+  gear → **OPEN AP SETTINGS**.
+
+Or join the AP from a phone and open `http://192.168.4.1`:
+
+1. Join `CYD-Existence-Setup` (captive portal should pop up; otherwise open the IP).
+2. Fill in:
+   - **WiFi network (2.4 GHz)** — scans nearby networks into a dropdown with
+     signal strength/channel/lock; pick one, or type a hidden SSID manually.
+     **rescan** link reloads the scan. Password field below.
    - **Groq API key**
    - **Wake time** / **Sleep time** (default `08:00` / `23:00`)
    - **Thoughts per day** (default `75`, hard max `75`)
-   - **Timezone** POSIX TZ string (default US Eastern with DST)
+   - **Timezone** — dropdown of common zones (plus custom if an old value
+     isn't in the list)
    - **Demo mode** — offline, fast mock thoughts, no Groq calls
-   - **Invert display colours** — if the panel looks negative
-4. Save & restart. The device joins your WiFi, syncs time via NTP, and starts
-   thinking.
+   - **Invert display colours**
+   - **Swap red / blue colour order (RGB/BGR)** — fixes red/green/blue mix-ups
+     on different panel batches
+3. Save & restart. The device joins your WiFi, syncs time via NTP, and starts
+   thinking. The page also has **Skip AP / use demo mode** and **Close AP and
+   restart**.
 
-**Reopening setup later:** hold a finger on the screen for ~3 seconds at any
-time (also works while the screen is asleep). You can also type `portal` in
-the serial monitor.
+**Reopening setup later:** tap the header gear → **OPEN AP SETTINGS**, or
+hold a finger on the screen for ~3 seconds at any time (also works while the
+screen is asleep), or type `portal` in the serial monitor.
 
 **If WiFi fails to connect on boot**, the device automatically opens the setup
 portal again.
@@ -54,6 +68,45 @@ portal again.
 Settings and memory live in NVS (internal flash), so they survive power loss
 and reflashing (unless the NVS partition is erased). The Groq key is stored
 unencrypted in NVS — normal for a hobby ESP32 project.
+
+## Header, modes, and on-device settings
+
+The top bar is always present during normal operation:
+
+- **◀ back** / **▶ forward** arrows cycle the display mode (persisted in NVS).
+  Back also closes the settings screen.
+- Centre shows **MODE 1**, **MODE 2**, or **SETTINGS**.
+- **Gear** on the right opens/closes the on-device settings screen.
+
+### Mode 1 — Calm words
+Large word-wrapped text (24×10 grid), blinking cursor, character-by-character
+reveal with punctuation pauses. The same quiet text view as the first version.
+
+### Mode 2 — Sad little robot
+An animated robot face above a smaller caption text (font size 1, 50×9 grid).
+The robot has sad raised eyebrows, eyes that blink and look around, an antenna
+bulb that pulses, and a mouth that opens/closes in sync while the thought is
+typing and settles into a small frown when it finishes. An occasional tear
+slides down its cheek. The face only redraws its small eye/mouth/tear regions
+each frame (~18 fps) instead of clearing the screen, so animation stays smooth
+on the classic CYD's SPI panel. The caption types out below it as usual.
+
+Switching modes while a thought is on screen immediately re-renders that
+thought in the new mode; the next scheduled thought follows the same rhythm.
+
+### On-device settings (header gear)
+
+Five touch rows:
+
+1. **INVERT DISPLAY** — ON/OFF (panel polarity)
+2. **COLOR SWAP** — ON/OFF (RGB↔BGR colour order fix)
+3. **DEMO MODE** — ON/OFF (offline mock thoughts)
+4. **OPEN AP SETTINGS** — starts the setup AP at any time; all web fields are
+   available, and saving restarts back into normal operation
+5. **BACK** — close settings
+
+Short taps on the content area (below the header) are still counted as the
+faint "something touched the glass" sense; header/settings taps are UI only.
 
 ## Rate limit
 
@@ -129,10 +182,12 @@ best-effort and still shown.
 | Command | Effect |
 |---|---|
 | `help` | list commands |
-| `status` | WiFi, time, quota, memory, heap, next-thought countdown |
+| `status` | WiFi, time, quota, memory, mode, heap, next-thought countdown |
 | `prompt` | print the exact prompt that would be sent next (no request) |
 | `think` | force a thought now (bypasses schedule/sleep; still respects quota) |
+| `mode` | cycle display mode (1 calm ↔ 2 robot) and save |
 | `invert` | toggle display colour inversion and save |
+| `rgb` | toggle red/blue colour-order swap and save |
 | `demo` | toggle offline mock mode and save |
 | `portal` | open the setup portal immediately |
 | `resetmem` | clear the persistent character memory |
@@ -151,12 +206,19 @@ best-effort and still shown.
   two-sample debounce.
 - **SquachWatch's "movie-like" animations** are not video: they are procedural
   drawings redrawn frame-by-frame on a timer (its SD Theater adds a custom
-  replayed frame format). Our typing reveal is the same idea on a much smaller
-  scale — incremental drawing instead of full-screen clears, which keeps it
-  smooth on the classic CYD's SPI panel. There is room to add a pixel character
-  or ambient motion later in `display.cpp`.
-- **Inversion** in SquachWatch is a display-mode setting; ours is available in
-  the setup portal and via the serial `invert` command.
+  replayed frame format). The trick that makes them look smooth on a slow SPI
+  panel is not redrawing the whole screen each frame: static background is
+  drawn once, and each frame only touches the small rectangles that actually
+  change, with timing based on `millis()`. Our robot face follows exactly that
+  pattern — head/ears/static outline once, then only eye, mouth, antenna and
+  tear rectangles are cleared/redrawn at ~18 fps. The calm mode's typewriter is
+  the same incremental idea: draw only the next character instead of clearing
+  and reprinting the screen.
+- **RGB/BGR colour swap** in SquachWatch reissues the panel's MADCTL command
+  with the BGR bit toggled (rereading rotation bits too). Arduino_GFX has no
+  runtime API for that, so `display.cpp` subclasses the ILI9341 driver and does
+  the same MADCTL write. Inversion in SquachWatch is a separate display setting;
+  ours is in the portal, the on-device settings screen, and serial `invert`.
 
 ## Files
 

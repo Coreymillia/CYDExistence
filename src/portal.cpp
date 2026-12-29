@@ -1,13 +1,99 @@
 #include "portal.h"
 #include "config.h"
 #include "display.h"
+#include "touch_sense.h"
 #include <WiFi.h>
 #include <WebServer.h>
 #include <DNSServer.h>
 
 static WebServer server(80);
 static DNSServer dns;
+static Settings* portalCurrentSettings = nullptr;
+static bool portalSkipRequested = false;
 
+// ---- WiFi scan cache -------------------------------------------------------
+struct WifiEntry {
+    String ssid;
+    int rssi = -999;
+    int ch = 0;
+    bool enc = false;
+};
+
+static WifiEntry scanCache[24];
+static int scanCount = 0;
+static uint32_t scanAt = 0;
+
+static void doScan(bool force) {
+    if (!force && scanCount > 0 && millis() - scanAt < 15000) return;
+    int n = WiFi.scanNetworks(false, true);
+    scanCount = 0;
+    for (int i = 0; i < n; i++) {
+        String ssid = WiFi.SSID(i);
+        if (ssid.length() == 0) continue;
+        int rssi = WiFi.RSSI(i);
+        bool enc = WiFi.encryptionType(i) != WIFI_AUTH_OPEN;
+        int ch = WiFi.channel(i);
+        int found = -1;
+        for (int k = 0; k < scanCount; k++) {
+            if (scanCache[k].ssid == ssid) {
+                found = k;
+                break;
+            }
+        }
+        if (found >= 0) {
+            if (rssi > scanCache[found].rssi) {
+                scanCache[found].rssi = rssi;
+                scanCache[found].ch = ch;
+                scanCache[found].enc = enc;
+            }
+        } else if (scanCount < 24) {
+            scanCache[scanCount].ssid = ssid;
+            scanCache[scanCount].rssi = rssi;
+            scanCache[scanCount].ch = ch;
+            scanCache[scanCount].enc = enc;
+            scanCount++;
+        }
+    }
+    WiFi.scanDelete();
+    for (int a = 0; a < scanCount; a++) {
+        for (int b = a + 1; b < scanCount; b++) {
+            if (scanCache[b].rssi > scanCache[a].rssi) {
+                WifiEntry tmp = scanCache[a];
+                scanCache[a] = scanCache[b];
+                scanCache[b] = tmp;
+            }
+        }
+    }
+    scanAt = millis();
+}
+
+// ---- timezone options ------------------------------------------------------
+struct TzOption {
+    const char* label;
+    const char* tz;
+};
+
+static const TzOption TZ_OPTIONS[] = {
+    {"US Eastern (New York)", "EST5EDT,M3.2.0,M11.1.0"},
+    {"US Central (Chicago)", "CST6CDT,M3.2.0,M11.1.0"},
+    {"US Mountain (Denver)", "MST7MDT,M3.2.0,M11.1.0"},
+    {"US Arizona (Phoenix)", "MST7"},
+    {"US Pacific (Los Angeles)", "PST8PDT,M3.2.0,M11.1.0"},
+    {"US Alaska", "AKST9AKDT,M3.2.0,M11.1.0"},
+    {"US Hawaii", "HST10"},
+    {"UTC", "UTC0"},
+    {"UK / Ireland", "GMT0BST,M3.5.0/1,M10.5.0"},
+    {"Central Europe (Berlin/Paris)", "CET-1CEST,M3.5.0,M10.5.0/3"},
+    {"Eastern Europe (Athens/Helsinki)", "EET-2EEST,M3.5.0/3,M10.5.0/4"},
+    {"India", "IST-5:30"},
+    {"China / Singapore", "CST-8"},
+    {"Japan / Korea", "JST-9"},
+    {"Australia (Sydney)", "AEST-10AEDT,M10.1.0,M4.1.0/3"},
+    {"New Zealand", "NZST-12NZDT,M9.5.0,M4.1.0/3"},
+};
+static const int TZ_COUNT = sizeof(TZ_OPTIONS) / sizeof(TZ_OPTIONS[0]);
+
+// ---- helpers ---------------------------------------------------------------
 static String htmlEscape(const String& in) {
     String out;
     out.reserve(in.length() + 16);
@@ -18,6 +104,7 @@ static String htmlEscape(const String& in) {
             case '<': out += "&lt;"; break;
             case '>': out += "&gt;"; break;
             case '"': out += "&quot;"; break;
+            case '\'': out += "&#39;"; break;
             default: out += c; break;
         }
     }
@@ -30,7 +117,7 @@ static String pageForm(const Settings& cur) {
     String tz = cur.tz.length() ? cur.tz : String(DEF_TZ);
 
     String h;
-    h.reserve(5000);
+    h.reserve(7000);
     h += F("<!DOCTYPE html><html><head><meta charset='utf-8'>"
            "<meta name='viewport' content='width=device-width,initial-scale=1'>"
            "<title>CYD Existence Setup</title><style>"
@@ -38,26 +125,59 @@ static String pageForm(const Settings& cur) {
            "margin:0;padding:18px;}h1{font-size:20px;color:#58d6d6;margin:0 0 4px;}"
            "p{color:#93a1ad;font-size:13px;margin:0 0 16px;}"
            "label{display:block;font-size:12px;color:#9fb0be;margin:12px 0 4px;}"
-           "input[type=text],input[type=password],input[type=time],input[type=number]{"
-           "width:100%;box-sizing:border-box;padding:9px;border-radius:6px;"
+           "input[type=text],input[type=password],input[type=time],input[type=number],"
+           "select{width:100%;box-sizing:border-box;padding:9px;border-radius:6px;"
            "border:1px solid #2a333c;background:#141a20;color:#e8f0f5;font-size:15px;}"
            ".row{display:flex;gap:10px;}.row>div{flex:1;}"
            ".chk{display:flex;align-items:center;gap:8px;margin:14px 0;font-size:14px;}"
            ".hint{font-size:11px;color:#6f7f8c;margin-top:4px;}"
-           "button{margin-top:18px;width:100%;padding:12px;border:0;border-radius:8px;"
-           "background:#1d9a9a;color:#031313;font-size:16px;font-weight:700;}"
+           "button,.btn{display:inline-block;margin-top:14px;width:100%;box-sizing:border-box;"
+           "padding:12px;border:0;border-radius:8px;background:#1d9a9a;color:#031313;"
+           "font-size:16px;font-weight:700;text-align:center;text-decoration:none;}"
+           ".secondary{background:#2b3540;color:#d9e2e8;}"
+           "a{color:#58d6d6;}"
            "</style></head><body><h1>CYD Existence</h1>"
-           "<p>Configure the device, then it will restart and wake up.</p>"
+           "<p>Configure the device, save, and it will restart.</p>"
            "<form method='POST' action='/save'>");
 
-    h += "<label>WiFi network (2.4 GHz)</label><input type='text' name='ssid' maxlength='32' value='" +
-         htmlEscape(cur.wifiSsid) + "'><label>WiFi password</label>"
-         "<input type='password' name='pass' maxlength='64' value='" +
-         htmlEscape(cur.wifiPass) + "'>";
+    // ---- WiFi scanner dropdown ----
+    h += "<label>WiFi network (2.4 GHz) - <a href='/'>rescan</a></label>";
+    h += "<select name='ssid'>";
+    bool savedListed = false;
+    if (cur.wifiSsid.length() > 0) {
+        for (int i = 0; i < scanCount; i++) {
+            if (scanCache[i].ssid == cur.wifiSsid) savedListed = true;
+        }
+    }
+    if (cur.wifiSsid.length() > 0 && !savedListed) {
+        h += "<option value='" + htmlEscape(cur.wifiSsid) + "' selected>" +
+             htmlEscape(cur.wifiSsid) + " (saved)</option>";
+        savedListed = true;
+    }
+    for (int i = 0; i < scanCount; i++) {
+        const WifiEntry& e = scanCache[i];
+        String label = e.ssid + "  (" + String(e.rssi) + " dBm, ch" +
+                       String(e.ch) + (e.enc ? ", locked" : ", open") + ")";
+        h += "<option value='" + htmlEscape(e.ssid) + "'";
+        if (e.ssid == cur.wifiSsid) h += " selected";
+        h += ">" + htmlEscape(label) + "</option>";
+    }
+    if (scanCount == 0 && cur.wifiSsid.length() == 0) {
+        h += "<option value=''>(no networks found - type one below)</option>";
+    }
+    h += "</select>";
+    h += "<label>or type a network name (overrides the list)</label>"
+         "<input type='text' name='ssid_manual' maxlength='32' value='' "
+         "placeholder='hidden / not listed SSID'>";
+    h += "<label>WiFi password</label><input type='password' name='pass' "
+         "maxlength='64' value='" + htmlEscape(cur.wifiPass) + "'>";
+
+    // ---- Groq key ----
     h += "<label>Groq API key</label><input type='text' name='key' maxlength='160' value='" +
          htmlEscape(cur.groqKey) + "'>"
          "<div class='hint'>Stored only in the device's flash.</div>";
 
+    // ---- schedule / budget ----
     h += "<div class='row'><div><label>Wake time</label>"
          "<input type='time' name='wake' value='" + htmlEscape(wake) + "'></div>"
          "<div><label>Sleep time</label>"
@@ -66,43 +186,65 @@ static String pageForm(const Settings& cur) {
          "than sleep, the window runs overnight.</div>";
 
     h += "<label>Thoughts per day (Groq requests, max " + String(MAX_BUDGET) + ")</label>"
-         "<input type='number' name='budget' min='1' max='" + String(MAX_BUDGET) + "' value='" +
-         String(cur.dailyBudget) + "'>";
+         "<input type='number' name='budget' min='1' max='" + String(MAX_BUDGET) +
+         "' value='" + String(cur.dailyBudget) + "'>";
 
-    h += "<label>Timezone (POSIX TZ string)</label>"
-         "<input type='text' name='tz' maxlength='63' value='" + htmlEscape(tz) + "'>"
-         "<div class='hint'>Default is US Eastern with DST: EST5EDT,M3.2.0,M11.1.0</div>";
+    // ---- timezone dropdown ----
+    h += "<label>Timezone</label><select name='tz'>";
+    bool tzMatched = false;
+    for (int i = 0; i < TZ_COUNT; i++) {
+        h += "<option value='" + String(TZ_OPTIONS[i].tz) + "'";
+        if (tz == TZ_OPTIONS[i].tz) {
+            h += " selected";
+            tzMatched = true;
+        }
+        h += ">" + String(TZ_OPTIONS[i].label) + "</option>";
+    }
+    if (!tzMatched) {
+        h += "<option value='" + htmlEscape(tz) + "' selected>Custom: " +
+             htmlEscape(tz) + "</option>";
+    }
+    h += "</select>";
 
+    // ---- display / behaviour ----
     h += String("<label class='chk'><input type='checkbox' name='demo' ") +
          (cur.demoMode ? "checked" : "") +
          "> Demo mode (offline, fast mock thoughts, no Groq calls)</label>";
     h += String("<label class='chk'><input type='checkbox' name='invert' ") +
          (cur.invertDisplay ? "checked" : "") +
          "> Invert display colours</label>";
+    h += String("<label class='chk'><input type='checkbox' name='rgbswap' ") +
+         (cur.colorSwap ? "checked" : "") +
+         "> Swap red / blue colour order (fix BGR/RGB panels)</label>";
 
-    h += "<button type='submit'>Save &amp; restart</button></form></body></html>";
+    h += "<button type='submit'>Save &amp; restart</button>";
+    h += "<button type='submit' class='secondary' formaction='/skip' "
+         "formmethod='post'>Skip AP / use demo mode</button>";
+    h += "<a class='btn secondary' href='/close'>Close AP and restart</a>";
+    h += "</form></body></html>";
     return h;
 }
 
-static void handleRoot() {
-    // The form is generated with the last-saved settings from NVS, held in a
-    // static copy set in portalRun.
-    extern Settings* portalCurrentSettings;
-    Settings cur = portalCurrentSettings ? *portalCurrentSettings : Settings();
-    server.send(200, "text/html", pageForm(cur));
-}
-
-static void handleSave() {
-    Settings s;
-    s.wifiSsid = server.arg("ssid");
-    s.wifiPass = server.arg("pass");
-    s.groqKey = server.arg("key");
-    s.wakeTime = server.arg("wake");
-    s.sleepTime = server.arg("sleep");
-    s.tz = server.arg("tz");
-    s.dailyBudget = (uint16_t)constrain(server.arg("budget").toInt(), 1, MAX_BUDGET);
-    s.demoMode = server.hasArg("demo");
+static Settings settingsFromForm(const Settings& base, bool forceDemo) {
+    Settings s = base;
+    String manual = server.arg("ssid_manual");
+    manual.trim();
+    if (manual.length() > 0) {
+        s.wifiSsid = manual;
+    } else if (server.hasArg("ssid")) {
+        s.wifiSsid = server.arg("ssid");
+    }
+    if (server.hasArg("pass")) s.wifiPass = server.arg("pass");
+    if (server.hasArg("key")) s.groqKey = server.arg("key");
+    if (server.hasArg("wake")) s.wakeTime = server.arg("wake");
+    if (server.hasArg("sleep")) s.sleepTime = server.arg("sleep");
+    if (server.hasArg("tz")) s.tz = server.arg("tz");
+    if (server.hasArg("budget")) {
+        s.dailyBudget = (uint16_t)constrain(server.arg("budget").toInt(), 1, MAX_BUDGET);
+    }
+    s.demoMode = forceDemo ? true : server.hasArg("demo");
     s.invertDisplay = server.hasArg("invert");
+    s.colorSwap = server.hasArg("rgbswap");
 
     s.wifiSsid.trim();
     s.groqKey.trim();
@@ -110,7 +252,18 @@ static void handleSave() {
     if (parseHHMM(s.wakeTime, -1) < 0) s.wakeTime = DEF_WAKE;
     if (parseHHMM(s.sleepTime, -1) < 0) s.sleepTime = DEF_SLEEP;
     if (s.tz.length() == 0) s.tz = DEF_TZ;
+    return s;
+}
 
+static void handleRoot() {
+    Settings cur = portalCurrentSettings ? *portalCurrentSettings : Settings();
+    doScan(false);
+    server.send(200, "text/html", pageForm(cur));
+}
+
+static void handleSave() {
+    Settings base = portalCurrentSettings ? *portalCurrentSettings : Settings();
+    Settings s = settingsFromForm(base, false);
     if (s.wifiSsid.length() == 0 && !s.demoMode) {
         server.send(200, "text/html",
                     "<!DOCTYPE html><html><body style='font-family:sans-serif;"
@@ -120,8 +273,8 @@ static void handleSave() {
                     "</body></html>");
         return;
     }
-
     saveSettings(s);
+    if (portalCurrentSettings) *portalCurrentSettings = s;
 
     String h = F("<!DOCTYPE html><html><head><meta charset='utf-8'>"
                  "<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -130,7 +283,32 @@ static void handleSave() {
                  "<h2>Saved</h2><p>Restarting. You can rejoin your normal WiFi now.</p>"
                  "</body></html>");
     server.send(200, "text/html", h);
-    delay(900);
+    delay(800);
+    ESP.restart();
+}
+
+static void handleSkip() {
+    Settings base = portalCurrentSettings ? *portalCurrentSettings : Settings();
+    Settings s = settingsFromForm(base, true);
+    saveSettings(s);
+    if (portalCurrentSettings) *portalCurrentSettings = s;
+    server.send(200, "text/html",
+                "<!DOCTYPE html><html><body style='font-family:sans-serif;"
+                "background:#0b0d10;color:#d9e2e8;padding:24px'>"
+                "<h2 style='color:#58d6d6'>Demo mode</h2>"
+                "<p>Closing the setup AP and starting in demo mode.</p>"
+                "</body></html>");
+    portalSkipRequested = true;
+}
+
+static void handleClose() {
+    server.send(200, "text/html",
+                "<!DOCTYPE html><html><body style='font-family:sans-serif;"
+                "background:#0b0d10;color:#d9e2e8;padding:24px'>"
+                "<h2 style='color:#58d6d6'>Restarting</h2>"
+                "<p>Closing the setup AP.</p>"
+                "</body></html>");
+    delay(600);
     ESP.restart();
 }
 
@@ -139,25 +317,35 @@ static void handleNotFound() {
     server.send(302, "text/plain", "");
 }
 
-Settings* portalCurrentSettings = nullptr;
+static void closePortal() {
+    server.stop();
+    dns.stop();
+    WiFi.scanDelete();
+    WiFi.softAPdisconnect(true);
+    WiFi.mode(WIFI_STA);
+    scanCount = 0;
+}
 
-void portalRun(const Settings& current) {
-    Settings copy = current;
-    portalCurrentSettings = &copy;
+bool portalRun(Settings& current) {
+    portalCurrentSettings = &current;
+    portalSkipRequested = false;
+    scanCount = 0;
 
     WiFi.disconnect(true);
-    WiFi.mode(WIFI_AP);
+    WiFi.mode(WIFI_AP_STA);  // AP_STA so the WiFi scanner can scan while the AP is up
     WiFi.softAPConfig(IPAddress(192, 168, 4, 1), IPAddress(192, 168, 4, 1),
                       IPAddress(255, 255, 255, 0));
     WiFi.softAP(AP_SSID);
 
     displayBacklight(220);
     displayLedOff();
-    displayShowSetup(String(AP_SSID), String(PORTAL_IP));
+    displayShowSetup(String(AP_SSID), String(PORTAL_IP), current.invertDisplay);
 
     dns.start(53, "*", WiFi.softAPIP());
     server.on("/", HTTP_GET, handleRoot);
     server.on("/save", HTTP_POST, handleSave);
+    server.on("/skip", HTTP_POST, handleSkip);
+    server.on("/close", HTTP_GET, handleClose);
     server.onNotFound(handleNotFound);
     server.begin();
 
@@ -170,6 +358,34 @@ void portalRun(const Settings& current) {
     while (true) {
         dns.processNextRequest();
         server.handleClient();
+
+        TouchEvents ev = touchPoll(millis());
+        if (ev.taps > 0) {
+            int x = ev.x, y = ev.y;
+            Serial.printf("[portal] tap x=%d y=%d\n", x, y);
+            if (y >= SETUP_BTN_Y && y < SETUP_BTN_Y + SETUP_BTN_H) {
+                if (x >= SETUP_INVERT_X && x < SETUP_INVERT_X + SETUP_INVERT_W) {
+                    current.invertDisplay = !current.invertDisplay;
+                    saveSettings(current);
+                    displaySetInvert(current.invertDisplay);
+                    displayShowSetup(String(AP_SSID), String(PORTAL_IP),
+                                     current.invertDisplay);
+                    Serial.printf("[portal] invert: %s\n",
+                                  current.invertDisplay ? "on" : "off");
+                } else if (x >= SETUP_SKIP_X && x < SETUP_SKIP_X + SETUP_SKIP_W) {
+                    current.demoMode = true;
+                    saveSettings(current);
+                    portalSkipRequested = true;
+                    Serial.println("[portal] skip AP -> demo mode");
+                }
+            }
+        }
+
+        if (portalSkipRequested) {
+            delay(400);
+            closePortal();
+            return true;
+        }
         delay(2);
     }
 }

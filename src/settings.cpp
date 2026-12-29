@@ -20,8 +20,11 @@ Settings loadSettings() {
     s.dailyBudget = p.getUShort("budget", DEF_BUDGET);
     s.demoMode = p.getBool("demo", false);
     s.invertDisplay = p.getBool("invert", false);
+    s.colorSwap = p.getBool("rgbswap", false);
+    s.mode = p.getUChar("mode", MODE_CALM);
     p.end();
 
+    if (s.mode < MODE_CALM || s.mode > MODE_MAX) s.mode = MODE_CALM;
     if (s.dailyBudget < 1) s.dailyBudget = 1;
     if (s.dailyBudget > MAX_BUDGET) s.dailyBudget = MAX_BUDGET;
     // Reject malformed times early so the schedule always has usable values.
@@ -43,6 +46,8 @@ void saveSettings(const Settings& s) {
     p.putUShort("budget", s.dailyBudget);
     p.putBool("demo", s.demoMode);
     p.putBool("invert", s.invertDisplay);
+    p.putBool("rgbswap", s.colorSwap);
+    p.putUChar("mode", s.mode);
     p.end();
 }
 

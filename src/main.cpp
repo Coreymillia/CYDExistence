@@ -29,12 +29,117 @@ static bool wifiWarned = false;
 static int wakeMin = 8 * 60;
 static int sleepMin = 23 * 60;
 
+// ---- UI state --------------------------------------------------------------
+static int currentMode = MODE_CALM;
+static bool settingsOpen = false;
+static String lastThoughtText;
+static String lastThoughtMood = "calm";
+static bool haveThought = false;
+
 static String serialBuf;
 
 static void setBacklight(uint8_t level) {
     if (level == currentBacklight) return;
     currentBacklight = level;
     displayBacklight(level);
+}
+
+static void renderMain() {
+    if (settingsOpen) {
+        displayDrawHeader(currentMode, true);
+        displayDrawSettings(settings.invertDisplay, settings.colorSwap,
+                            settings.demoMode);
+    } else {
+        displayDrawHeader(currentMode, false);
+        if (haveThought) {
+            displayShowStatic(lastThoughtText, lastThoughtMood, currentMode);
+        } else {
+            displayClearContent();
+        }
+    }
+}
+
+static void changeMode(int dir) {
+    int m = currentMode + dir;
+    if (m < MODE_CALM) m = MODE_MAX;
+    if (m > MODE_MAX) m = MODE_CALM;
+    currentMode = m;
+    settings.mode = (uint8_t)currentMode;
+    saveSettings(settings);
+    renderMain();
+    Serial.printf("[mode] %d\n", currentMode);
+}
+
+static void applyPortalResult() {
+    // The portal may have changed settings and returns here only when the
+    // user skipped / chose demo mode (save & close restart the device).
+    displaySetInvert(settings.invertDisplay);
+    displaySetColorSwap(settings.colorSwap);
+    wakeMin = parseHHMM(settings.wakeTime, 8 * 60);
+    sleepMin = parseHHMM(settings.sleepTime, 23 * 60);
+    lastWifiTry = 0;
+}
+
+static bool handleUiTap(int x, int y) {
+    if (y >= 0 && y < HEADER_H) {
+        if (x >= 0 && x < HDR_BACK_W) {
+            if (settingsOpen) {
+                settingsOpen = false;
+                renderMain();
+            } else {
+                changeMode(-1);
+            }
+        } else if (x >= HDR_BACK_W && x < HDR_BACK_W + HDR_FWD_W) {
+            if (!settingsOpen) changeMode(+1);
+        } else if (x >= HDR_SET_X) {
+            if (settingsOpen) {
+                settingsOpen = false;
+            } else {
+                displayStop();
+                settingsOpen = true;
+            }
+            renderMain();
+        }
+        return true;  // header taps are always UI, never "a touch from outside"
+    }
+
+    if (!settingsOpen) return false;
+
+    if (x >= SET_ROW_X && x <= SET_ROW_X + SET_ROW_W) {
+        for (int i = 0; i < SET_ROW_COUNT; i++) {
+            int ry = SET_ROW_Y + i * SET_ROW_GAP;
+            if (y >= ry && y < ry + SET_ROW_H) {
+                switch (i) {
+                    case 0:
+                        settings.invertDisplay = !settings.invertDisplay;
+                        saveSettings(settings);
+                        displaySetInvert(settings.invertDisplay);
+                        break;
+                    case 1:
+                        settings.colorSwap = !settings.colorSwap;
+                        saveSettings(settings);
+                        displaySetColorSwap(settings.colorSwap);
+                        break;
+                    case 2:
+                        settings.demoMode = !settings.demoMode;
+                        saveSettings(settings);
+                        break;
+                    case 3: {
+                        bool res = portalRun(settings);
+                        applyPortalResult();
+                        if (res) settingsOpen = false;
+                        break;
+                    }
+                    case 4:
+                        settingsOpen = false;
+                        break;
+                }
+                renderMain();
+                return true;
+            }
+        }
+    }
+    return true;  // settings screen consumes all content taps
 }
 
 static void applyTimeConfig() {
@@ -51,7 +156,11 @@ static bool connectWifi(uint32_t timeoutMs) {
     uint32_t start = millis();
     while (WiFi.status() != WL_CONNECTED && millis() - start < timeoutMs) {
         TouchEvents ev = touchPoll(millis());
-        if (ev.longHold) portalRun(settings);
+        if (ev.longHold) {
+            displayStop();
+            portalRun(settings);
+            applyPortalResult();
+        }
         delay(100);
     }
     return WiFi.status() == WL_CONNECTED;
@@ -63,7 +172,11 @@ static bool waitForTime(uint32_t timeoutMs) {
         time_t t = time(nullptr);
         if (t > 1700000000) return true;
         TouchEvents ev = touchPoll(millis());
-        if (ev.longHold) portalRun(settings);
+        if (ev.longHold) {
+            displayStop();
+            portalRun(settings);
+            applyPortalResult();
+        }
         delay(100);
     }
     return false;
@@ -79,7 +192,7 @@ static uint32_t nextIntervalMs(uint32_t nowMs, bool tValid, time_t epoch) {
         return (uint32_t)(86400000UL / (uint32_t)budget);
     }
     int remaining = budget - (int)mem.dayCount;
-    if (remaining <= 0) return 3600000UL;  // check again later; day reset wakes us
+    if (remaining <= 0) return 3600000UL;
 
     int secToSleep = secondsUntilSleep(epoch, wakeMin, sleepMin);
     if (secToSleep <= 0) secToSleep = 86400;
@@ -118,8 +231,6 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
 
     String category = pickCategory(mem);
     if (!demo) {
-        // Reserve the request before sending so a crash/reboot can never let
-        // the device spend more than its daily cap.
         mem.dayCount++;
         memorySave(mem);
     }
@@ -134,7 +245,12 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
 
     if (r.ok) {
         memoryAddThought(mem, r.thought, r.mood, r.wonder, t);
-        displayStartTyping(r.thought, r.mood, nowMs);
+        lastThoughtText = r.thought;
+        lastThoughtMood = r.mood;
+        haveThought = true;
+        if (!settingsOpen) {
+            displayStartTyping(r.thought, r.mood, nowMs, currentMode);
+        }
         displayMoodLed(r.mood);
         lastThoughtShownAt = nowMs;
         firstThoughtThisBoot = false;
@@ -149,7 +265,7 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
         Serial.printf("[brain] failed (http %d): %s\n", r.httpCode,
                       r.error.c_str());
         uint32_t backoff = 300000UL;  // 5 min
-        if (r.httpCode == 429) backoff = 1800000UL;           // 30 min
+        if (r.httpCode == 429) backoff = 1800000UL;
         else if (r.httpCode == 401 || r.httpCode == 403) backoff = 3600000UL;
         nextThoughtAt = nowMs + backoff;
     }
@@ -159,15 +275,19 @@ static void printStatus(uint32_t nowMs) {
     time_t ep = time(nullptr);
     bool tv = ep > 1700000000;
     Serial.println("---- status ----");
+    Serial.printf("Mode: %d  settingsOpen: %s  haveThought: %s\n",
+                  currentMode, settingsOpen ? "yes" : "no",
+                  haveThought ? "yes" : "no");
     Serial.printf("WiFi: %s  IP: %s  RSSI: %d\n",
                   WiFi.status() == WL_CONNECTED ? "connected" : "offline",
                   WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "-",
                   WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0);
-    Serial.printf("SSID: %s  key set: %s  demo: %s  invert: %s\n",
+    Serial.printf("SSID: %s  key set: %s  demo: %s  invert: %s  rgbswap: %s\n",
                   settings.wifiSsid.c_str(),
                   settings.groqKey.length() ? "yes" : "no",
                   settings.demoMode ? "yes" : "no",
-                  settings.invertDisplay ? "yes" : "no");
+                  settings.invertDisplay ? "yes" : "no",
+                  settings.colorSwap ? "yes" : "no");
     Serial.printf("Time: %s  %s\n", tv ? formatLocalTime(ep).c_str() : "not synced",
                   isAwakeAt(ep, wakeMin, sleepMin) || !tv ? "awake" : "asleep");
     Serial.printf("Wake/sleep: %s / %s  TZ: %s  budget: %u\n",
@@ -203,7 +323,7 @@ static void handleSerialLine(String line) {
     String cmd = line;
     cmd.toLowerCase();
     if (cmd == "help") {
-        Serial.println("commands: status, prompt, think, invert, demo, portal, resetmem, reboot");
+        Serial.println("commands: status, prompt, think, mode, invert, rgb, demo, portal, resetmem, reboot");
     } else if (cmd == "status") {
         printStatus(millis());
     } else if (cmd == "prompt") {
@@ -212,17 +332,35 @@ static void handleSerialLine(String line) {
         forceThink = true;
         wakeOverrideUntil = millis() + 90000UL;
         Serial.println("[cmd] forcing a thought now");
+    } else if (cmd == "mode") {
+        changeMode(+1);
     } else if (cmd == "invert") {
         settings.invertDisplay = !settings.invertDisplay;
         saveSettings(settings);
         displaySetInvert(settings.invertDisplay);
-        Serial.printf("[cmd] invert display: %s\n", settings.invertDisplay ? "on" : "off");
+        if (settingsOpen) renderMain();
+        Serial.printf("[cmd] invert display: %s\n",
+                      settings.invertDisplay ? "on" : "off");
+    } else if (cmd == "rgb") {
+        settings.colorSwap = !settings.colorSwap;
+        saveSettings(settings);
+        displaySetColorSwap(settings.colorSwap);
+        renderMain();
+        Serial.printf("[cmd] color swap: %s\n", settings.colorSwap ? "on" : "off");
     } else if (cmd == "demo") {
         settings.demoMode = !settings.demoMode;
         saveSettings(settings);
+        if (settingsOpen) renderMain();
         Serial.printf("[cmd] demo mode: %s\n", settings.demoMode ? "on" : "off");
     } else if (cmd == "portal") {
-        portalRun(settings);
+        displayStop();
+        bool res = portalRun(settings);
+        applyPortalResult();
+        asleep = false;
+        if (res) {
+            settingsOpen = false;
+            renderMain();
+        }
     } else if (cmd == "resetmem") {
         memoryReset(mem);
         Serial.println("[cmd] memory cleared");
@@ -256,8 +394,9 @@ void setup() {
     settings = loadSettings();
     wakeMin = parseHHMM(settings.wakeTime, 8 * 60);
     sleepMin = parseHHMM(settings.sleepTime, 23 * 60);
+    currentMode = settings.mode;
 
-    displayBegin(settings.invertDisplay);
+    displayBegin(settings.invertDisplay, settings.colorSwap);
     touchBegin();
     displayShowMessage("EXISTENCE", "waking...",
                        displayMoodColor("curious"));
@@ -269,7 +408,9 @@ void setup() {
     if (!settings.configured()) {
         Serial.println("[setup] no configuration; opening setup portal");
         portalRun(settings);
+        applyPortalResult();
     }
+    currentMode = settings.mode;
 
     displayShowMessage("EXISTENCE", "finding the network...",
                        displayMoodColor("curious"));
@@ -283,7 +424,8 @@ void setup() {
         if (waitForTime(12000)) {
             timeValid = true;
             cachedEpoch = time(nullptr);
-            Serial.printf("time synced: %s\n", formatLocalTime(cachedEpoch).c_str());
+            Serial.printf("time synced: %s\n",
+                          formatLocalTime(cachedEpoch).c_str());
         } else {
             Serial.println("[time] NTP did not answer yet; will retry");
         }
@@ -291,38 +433,54 @@ void setup() {
         Serial.println("[setup] WiFi failed; opening setup portal");
         displayShowMessage("NO WIFI", "opening setup...", 0xF800);
         delay(1200);
+        displayStop();
         portalRun(settings);
+        applyPortalResult();
     } else {
         Serial.println("[wifi] starting offline (demo mode)");
     }
 
     bootMs = millis();
     lastThoughtShownAt = bootMs;
-    displayClear();
+    haveThought = false;
+    settingsOpen = false;
+    displayStop();
+    renderMain();
     setBacklight(200);
     displayLedOff();
 
-    // First thought shortly after waking. demo mode is always awake and fast.
     nextThoughtAt = millis() + (settings.demoMode ? 2500UL : 5000UL);
-    Serial.printf("ready. free heap: %u\n", ESP.getFreeHeap());
+    Serial.printf("ready. mode %d, free heap: %u\n", currentMode,
+                  ESP.getFreeHeap());
     Serial.println("type 'help' for serial commands");
 }
 
 void loop() {
     uint32_t nowMs = millis();
 
-    // ---- touch as a faint sense + long hold to reopen setup -----------------
+    // ---- touch: header/settings UI, sense taps, long hold for setup ---------
     TouchEvents ev = touchPoll(nowMs);
     if (ev.taps > 0) {
-        mem.pendingTouches += ev.taps;
-        if (mem.pendingTouches > 999) mem.pendingTouches = 999;
-        Serial.printf("[touch] tap seen (pending %u)\n", mem.pendingTouches);
+        Serial.printf("[touch] tap x=%d y=%d raw=%d,%d\n", ev.x, ev.y,
+                      ev.rawX, ev.rawY);
+        bool consumed = handleUiTap(ev.x, ev.y);
+        if (!consumed && !settingsOpen) {
+            mem.pendingTouches += ev.taps;
+            if (mem.pendingTouches > 999) mem.pendingTouches = 999;
+            Serial.printf("[touch] sense tap (pending %u)\n", mem.pendingTouches);
+        }
     }
     if (ev.longHold) {
         Serial.println("[touch] long hold: opening setup portal");
-        displayShowMessage("CONFIG", "opening setup...", displayMoodColor("curious"));
-        delay(400);
+        displayShowMessage("CONFIG", "opening setup...",
+                           displayMoodColor("curious"));
+        delay(300);
+        displayStop();
         portalRun(settings);
+        applyPortalResult();
+        settingsOpen = false;
+        asleep = false;
+        renderMain();
     }
 
     pollSerial();
@@ -376,7 +534,7 @@ void loop() {
     if (!activeAwake) {
         if (!asleep) {
             asleep = true;
-            displayShowMessage("", "", 0x0000);  // resets typing state
+            displayStop();
             setBacklight(0);
             displayLedOff();
             Serial.println("[sleep] going dark until wake time");
@@ -387,9 +545,11 @@ void loop() {
 
     if (asleep) {
         asleep = false;
-        displayClear();
+        displayStop();
+        haveThought = false;
         displayLedOff();
         setBacklight(220);
+        renderMain();
         nextThoughtAt = nowMs + 5000UL;
         lastThoughtShownAt = nowMs;
         Serial.println("[sleep] waking up");
@@ -398,7 +558,7 @@ void loop() {
     // ---- display animation + backlight --------------------------------------
     displayUpdate(nowMs);
     uint8_t desired;
-    if (displayTypingActive()) {
+    if (settingsOpen || displayTypingActive()) {
         desired = 255;
     } else if (nowMs - lastThoughtShownAt < 20000UL) {
         desired = 255;

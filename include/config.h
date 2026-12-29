@@ -41,11 +41,44 @@
 #define GROQ_MODEL    "openai/gpt-oss-20b"
 #define GROQ_MAX_COMPLETION_TOKENS 320
 
+// ---- touch calibration (same raw range as the working Cosmic project) ------
+#define TS_MINX 200
+#define TS_MAXX 3800
+#define TS_MINY 200
+#define TS_MAXY 3800
+
+// ---- on-device UI geometry ------------------------------------------------
+#define HEADER_H 28
+#define HDR_BACK_W 48
+#define HDR_FWD_W  48   // forward button spans HDR_BACK_W .. HDR_BACK_W+HDR_FWD_W
+#define HDR_SET_X  272
+
+// Settings rows
+#define SET_ROW_X    10
+#define SET_ROW_W    300
+#define SET_ROW_Y    36
+#define SET_ROW_H    32
+#define SET_ROW_GAP  36
+#define SET_ROW_COUNT 5
+
+// Setup-portal on-device buttons
+#define SETUP_BTN_Y      184
+#define SETUP_BTN_H      36
+#define SETUP_INVERT_X   10
+#define SETUP_INVERT_W   148
+#define SETUP_SKIP_X     162
+#define SETUP_SKIP_W     148
+
 // Persistent memory limits
-#define MAX_THOUGHT_CHARS 250
+#define MAX_THOUGHT_CHARS 240
 #define MAX_WONDER_CHARS  90
 #define RECENT_THOUGHTS   5
 #define MAX_WONDERS       3
+
+// Modes
+#define MODE_CALM  1
+#define MODE_ROBOT 2
+#define MODE_MAX   2
 
 // Setup portal
 #define PORTAL_IP "192.168.4.1"

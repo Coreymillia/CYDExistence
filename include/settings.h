@@ -13,6 +13,8 @@ struct Settings {
     uint16_t dailyBudget = DEF_BUDGET;
     bool demoMode = false;
     bool invertDisplay = false;
+    bool colorSwap = false;    // swap red/blue channel order (RGB <-> BGR)
+    uint8_t mode = MODE_CALM;  // 1 = calm text, 2 = robot face
 
     bool configured() const {
         return wifiSsid.length() > 0 || demoMode;
