@@ -93,12 +93,20 @@ The top bar is always present during normal operation:
 - **Gear** on the right opens/closes the on-device settings screen.
 
 ### Mode 1 — Calm words
-Large word-wrapped text (24×10 grid) with more air between lines (20 px
-leading), a blinking cursor, and a short fade/slide-in transition. Typing is
-character-by-character with punctuation pauses; turning **TYPEWRITER OFF**
-reveals the whole thought with a smooth fade instead. Subtle occasional
-effects (soft brightness pulse, slow scanline sweep, rare brief glitch) run
-when **SUBTLE EFFECTS** is on and never overlap typing.
+Large word-wrapped text (24×10 visible grid) with more air between lines
+(20 px leading), a blinking cursor, and a short fade/slide-in transition
+(guarded so text can never stay hidden). Typing is character-by-character
+with punctuation pauses; turning **TYPEWRITER OFF** reveals the whole thought
+with a smooth fade instead.
+
+- Thoughts that fit within 10 lines sit static until the next message.
+- Thoughts taller than the screen auto-scroll smoothly while typing, hold,
+then clear and **replay the same typing from the top** until a new message
+arrives (TYPEWRITER OFF: clean one-way scroll with a reset to top).
+- When **SUBTLE EFFECTS** is on, idle effects are readability-safe: soft
+brightness pulse, slow scanline sweep, and a highlight sweep that briefly
+inverts a short selection of text (no opaque blocks over text), then restores
+cleanly. Never overlaps typing.
 
 ### Mode 2 — Animated robot + replaying thought
 A large robot face fills the upper part of the screen (208×88 head in the
@@ -207,7 +215,7 @@ Six pages, with a split **BACK | NEXT** bar at the bottom:
 
 **Page 4 / 6**
 1. **TYPEWRITER** — ON/OFF (typing animation in both modes)
-2. **SUBTLE EFFECTS** — ON/OFF (Mode 1 idle effects + Mode 2 glitch event)
+2. **SUBTLE EFFECTS** — ON/OFF (Mode 1 idle highlight/pulse/scanline + Mode 2 glitch event)
 3. **SCROLL SPEED** — `<` / `>` cycles SLOW (10 px/s) / NORMAL (16 px/s) /
    FAST (26 px/s) for typewriter-off overflow scrolling in Modes 2–4
 4. **HISTORY LOG** — opens the saved message viewer

@@ -213,14 +213,20 @@ static bool contentActive = false;
 static bool m1FadeActive = false;
 static uint32_t m1FadeStart = 0, m1FadeUntil = 0;
 static uint32_t m1LastRedrawAt = 0;
-static uint8_t m1Fx = 0;  // 0 none, 1 soft pulse, 2 scanline sweep, 3 brief glitch
+static uint8_t m1Fx = 0;  // 0 none, 1 soft pulse, 2 scanline sweep, 3 highlight sweep
 static uint32_t m1FxStart = 0, m1FxUntil = 0, m1FxNextAt = 0, m1FxLastBlit = 0;
+static bool m1Overflow = false;
+static int m1ScrollOffset = 0, m1MaxScroll = 0;
+static bool m1ScrollAtBottom = false;
+static uint32_t m1HoldUntil = 0, m1ScrollHoldUntil = 0, m1LastScrollUpdate = 0;
+static float m1ScrollAccum = 0;
+static int m1FxLine = 0, m1FxLastChunk = -1;
 
 // ---- typing animation state ------------------------------------------------
 static char wrapped[360];
 static uint16_t wrappedLen = 0;
-static uint16_t lineStart[16];
-static uint8_t lineLen[16];
+static uint16_t lineStart[24];
+static uint8_t lineLen[24];
 static uint8_t lineCount = 0;
 static uint16_t idx = 0;
 static int curX = marginX, curY = textTop;
@@ -289,7 +295,7 @@ static void setLayout(int mode) {
         marginX = 14;
         textTop = M2_TEXT_Y + M2_PAD;
         charsPerLine = 24;
-        maxLines = 12;
+        maxLines = 20;
         cursorOX = 2;
         cursorOY = 3;
         cursorW = 8;
@@ -302,7 +308,7 @@ static void setLayout(int mode) {
         marginX = 14;
         textTop = HEADER_H + 8;
         charsPerLine = 24;
-        maxLines = 10;
+        maxLines = 20;  // allow wrapping past the 10 visible lines (overflow replay)
         cursorOX = 2;
         cursorOY = 3;
         cursorW = 8;
@@ -362,7 +368,7 @@ static bool wrapText(const String& src) {
     int st = 0;
     for (int k = 0; k <= (int)wrappedLen; k++) {
         if (k == (int)wrappedLen || wrapped[k] == '\n') {
-            if (lineCount < 16) {
+            if (lineCount < 24) {
                 lineStart[lineCount] = (uint16_t)st;
                 lineLen[lineCount] = (uint8_t)(k - st);
                 lineCount++;
@@ -1640,19 +1646,19 @@ static void drawMode1TextToCanvas(uint16_t visChars, int yOffset) {
     memset(fb, 0, (size_t)contentH * ((SCREEN_W + 7) / 8));
     mainCanvas->setTextSize(fontSize);
     mainCanvas->setTextColor(0xFFFF);
-    int x = marginX;
-    int y = (textTop - HEADER_H) + yOffset;
-    for (uint16_t i = 0; i < visChars && i < wrappedLen; i++) {
-        char c = wrapped[i];
-        if (c == '\n') {
-            x = marginX;
-            y += lineH;
-            continue;
+    int baseY = (textTop - HEADER_H) + yOffset - m1ScrollOffset;
+    for (uint8_t ln = 0; ln < lineCount; ln++) {
+        int y = baseY + (int)ln * lineH;
+        if (y + charH <= 0 || y >= contentH) continue;
+        for (uint8_t k = 0; k < lineLen[ln]; k++) {
+            uint16_t wi = (uint16_t)lineStart[ln] + k;
+            if (wi >= visChars) break;
+            char c = wrapped[wi];
+            if (c == '\n' || c == '\r') continue;
+            mainCanvas->setCursor(marginX + (int)k * charW, y);
+            char b[2] = {c, '\0'};
+            mainCanvas->print(b);
         }
-        mainCanvas->setCursor(x, y);
-        char b[2] = {c, '\0'};
-        mainCanvas->print(b);
-        x += charW;
     }
 }
 
@@ -1673,22 +1679,96 @@ static void m1Redraw(uint16_t color, int yOffset) {
     }
 }
 
-static void drawMode1Glitch(uint32_t now) {
+static int m1ComputeMaxScroll() {
+    if (lineCount <= 1) return 0;
+    int lastTop = 8 + (int)(lineCount - 1) * lineH;
+    int ms = lastTop + charH - ((SCREEN_H - HEADER_H) - 8);
+    return ms > 0 ? ms : 0;
+}
+
+static int m1TargetScrollForLine(int ln) {
+    int lastTop = 8 + ln * lineH;
+    int target = lastTop + charH - ((SCREEN_H - HEADER_H) - 8);
+    if (target < 0) target = 0;
+    if (target > m1MaxScroll) target = m1MaxScroll;
+    return target;
+}
+
+static bool m1CursorPos(uint16_t pos, int& x, int& y) {
+    if (lineCount == 0) {
+        x = marginX;
+        y = HEADER_H + 8;
+        return true;
+    }
+    int ln = lineForIndex(pos);
+    int col = (int)pos - (int)lineStart[ln];
+    if (col < 0) col = 0;
+    if (col > lineLen[ln]) col = lineLen[ln];
+    x = marginX + col * charW;
+    y = HEADER_H + 8 + ln * lineH - m1ScrollOffset;
+    return (x <= SCREEN_W - charW && y >= HEADER_H &&
+            y + charH <= SCREEN_H);
+}
+
+static void drawM1Cursor(uint16_t pos) {
+    int x, y;
+    if (!m1CursorPos(pos, x, y)) {
+        hideCursor();
+        return;
+    }
+    hideCursor();
+    cursorX = x;
+    cursorY = y;
+    showCursor();
+}
+
+static void m1StartHighlight(uint32_t now) {
+    int cand[24];
+    int n = 0;
+    for (int ln = 0; ln < lineCount && ln < 24; ln++) {
+        int y = HEADER_H + 8 + ln * lineH - m1ScrollOffset;
+        if (y >= HEADER_H && y + charH <= SCREEN_H)
+            cand[n++] = ln;
+    }
+    if (n > 0) m1FxLine = cand[esp_random() % n];
+    else m1FxLine = 0;
+    m1FxLastChunk = -1;
     (void)now;
-    for (int i = 0; i < 5; i++) {
-        int y = HEADER_H + (int)(esp_random() % (SCREEN_H - HEADER_H));
-        int h = 1 + (int)(esp_random() % 4);
-        int x = (int)(esp_random() % 90);
-        int w = SCREEN_W - x - (int)(esp_random() % 60);
-        if (w < 4) w = 4;
-        uint16_t c;
-        switch (esp_random() % 4) {
-            case 0: c = thoughtColor; break;
-            case 1: c = HDR_ICON; break;
-            case 2: c = bgColor; break;
-            default: c = HDR_ACTIVE; break;
-        }
-        gfx->fillRect(x, y, w, h, c);
+}
+
+// Readability-safe highlight: a short bright selection bar sweeps along one
+// line, with the glyphs redrawn in the background color on top of it, then
+// everything is restored. No opaque blocks over unhighlighted text.
+static void m1DrawHighlightStep(uint32_t now) {
+    int chunk = (int)((now - m1FxStart) / 350UL);
+    if (chunk < 0) chunk = 0;
+    if (chunk == m1FxLastChunk) return;
+    m1FxLastChunk = chunk;
+    m1Redraw(thoughtColor, 0);
+    if (m1FxLine < 0 || m1FxLine >= lineCount) return;
+    int col = chunk * 8;
+    int len = lineLen[m1FxLine];
+    if (col >= len) return;
+    int segLen = len - col;
+    if (segLen > 8) segLen = 8;
+    int y = HEADER_H + 8 + m1FxLine * lineH - m1ScrollOffset;
+    if (y < HEADER_H || y + charH > SCREEN_H) return;
+    int x = marginX + col * charW;
+    int w = segLen * charW;
+    uint16_t bar = blend565(bgColor, thoughtColor, 0.72f);
+    if (bar == bgColor) bar = HDR_ACTIVE;
+    hideCursor();
+    gfx->fillRect(x - 2, y - 1, w + 4, charH + 2, bar);
+    gfx->setTextSize(2);
+    gfx->setTextColor(bgColor);
+    for (int k = 0; k < segLen; k++) {
+        uint16_t wi = (uint16_t)lineStart[m1FxLine] + col + k;
+        if (wi >= idx) break;
+        char c = wrapped[wi];
+        if (c == '\n' || c == '\r') continue;
+        gfx->setCursor(x + k * charW, y);
+        char b[2] = {c, '\0'};
+        gfx->print(b);
     }
 }
 
@@ -1712,15 +1792,209 @@ static bool m1FadeColor(uint32_t now, uint16_t& out, int& yOff) {
         return false;
     }
     float p = (float)(now - m1FadeStart) / (float)(m1FadeUntil - m1FadeStart);
-    if (p < 0) p = 0;
+    if (p < 0.12f) p = 0.12f;  // never fully invisible
     if (p > 1) p = 1;
     out = blend565(bgColor, thoughtColor, p);
     yOff = (int)((1.0f - p) * 6.0f);
     return true;
 }
 
+static void runMode1Effects(uint32_t now) {
+    if (!optEffects || m1FadeActive) return;
+    if (m1Fx == 0 && now >= m1FxNextAt) {
+        uint32_t r = esp_random() % 100;
+        if (r < 45) m1Fx = 1;        // soft pulse
+        else if (r < 75) m1Fx = 2;   // scanline sweep
+        else m1Fx = 3;               // highlight sweep
+        m1FxStart = now;
+        if (m1Fx == 1) m1FxUntil = now + 1800;
+        else if (m1Fx == 2) m1FxUntil = now + 1000;
+        else {
+            m1FxUntil = now + 1400;
+            m1StartHighlight(now);
+        }
+        m1FxLastBlit = 0;
+    }
+    if (m1Fx == 0) return;
+    if (now >= m1FxUntil) {
+        m1Redraw(thoughtColor, 0);
+        m1Fx = 0;
+        m1FxNextAt = now + 18000 + (esp_random() % 25000);
+        return;
+    }
+    if (m1Fx == 1 || m1Fx == 2) {
+        if (m1FxLastBlit == 0 || now - m1FxLastBlit >= 55) {
+            m1FxLastBlit = now;
+            bool wasCursor = cursorShown;
+            hideCursor();
+            if (m1Fx == 1) {
+                float p = (float)(now - m1FxStart) /
+                          (float)(m1FxUntil - m1FxStart);
+                float s = sinf(p * 3.14159f);
+                blitMode1Text(idx, brighten565(thoughtColor, 0.10f * s), 0);
+            } else {
+                blitMode1Text(idx, thoughtColor, 0);
+                float p = (float)(now - m1FxStart) /
+                          (float)(m1FxUntil - m1FxStart);
+                int y = HEADER_H + 8 +
+                        (int)(p * (SCREEN_H - HEADER_H - 20));
+                gfx->fillRect(0, y, SCREEN_W, 2,
+                              blend565(bgColor, thoughtColor, 0.22f));
+            }
+            if (wasCursor) {
+                cursorShown = false;
+                showCursor();
+            }
+        }
+    } else {
+        m1DrawHighlightStep(now);
+    }
+}
+
+static void updateMode1Overflow(uint32_t now) {
+    bool revealing = typingActive || replayTyping;
+    if (revealing) {
+        if (typingActive && now < thinkUntil) {
+            int x, y;
+            if (m1CursorPos(0, x, y)) {
+                cursorX = x;
+                cursorY = y;
+                bool phase = ((now / 400) % 2) == 0;
+                if (phase) showCursor();
+                else hideCursor();
+            }
+            return;
+        }
+        if (typingActive && !optTypewriter) {
+            idx = wrappedLen;
+            typingActive = false;
+            replayTyping = false;
+            typingFinished = false;
+            finishedAt = 0;
+            hideCursor();
+            m1ScrollOffset = 0;
+            m1ScrollAccum = 0;
+            m1LastScrollUpdate = now;
+            m1ScrollAtBottom = false;
+            m1HoldUntil = now + 1200UL;
+            m1ScrollHoldUntil = now + 1200UL;
+            blitMode1Text(idx, thoughtColor, 0);
+            return;
+        }
+        if (now >= nextRevealAt && idx < wrappedLen) {
+            char c = wrapped[idx];
+            idx++;
+            nextRevealAt = now + (c == '\n' ? 80 : revealDelay(c));
+            canvasDirty = true;
+        }
+        int ln = lineForIndex(idx);
+        int target = m1TargetScrollForLine(ln);
+        textScrolling = (m1ScrollOffset != target);
+        if (m1ScrollOffset < target) {
+            m1ScrollOffset++;
+            canvasDirty = true;
+        } else if (m1ScrollOffset > target) {
+            m1ScrollOffset--;
+            canvasDirty = true;
+        }
+        if (canvasDirty) {
+            hideCursor();
+            blitMode1Text(idx, thoughtColor, 0);
+            canvasDirty = false;
+            drawM1Cursor(idx);
+        }
+        if (idx >= wrappedLen) {
+            typingActive = false;
+            replayTyping = false;
+            typingFinished = true;
+            finishedAt = now;
+            textScrolling = false;
+            hideCursor();
+            m1HoldUntil = now + (optTypewriter ? mode2HoldMs() : 0UL);
+            if (!optTypewriter) {
+                m1ScrollOffset = 0;
+                m1ScrollAccum = 0;
+                m1LastScrollUpdate = now;
+                m1ScrollAtBottom = false;
+                m1ScrollHoldUntil = now + 1200UL;
+                blitMode1Text(idx, thoughtColor, 0);
+            }
+        }
+        return;
+    }
+
+    if (optTypewriter) {
+        if (now >= m1HoldUntil) {
+            replayTyping = true;
+            typingActive = false;
+            typingFinished = false;
+            m1Fx = 0;
+            activeEvent = EV_NONE;
+            idx = 0;
+            m1ScrollOffset = 0;
+            canvasDirty = false;
+            textScrolling = false;
+            nextRevealAt = now;
+            hideCursor();
+            blitMode1Text(0, thoughtColor, 0);
+            drawM1Cursor(0);
+            return;
+        }
+        runMode1Effects(now);
+        return;
+    }
+
+    // Typewriter off + overflow: smooth one-way scroll, clean jump to top.
+    if (now < m1HoldUntil) {
+        m1LastScrollUpdate = now;
+        m1ScrollAccum = 0;
+        textScrolling = false;
+    } else if (m1ScrollAtBottom) {
+        textScrolling = false;
+        if (now >= m1ScrollHoldUntil) {
+            m1ScrollOffset = 0;
+            m1ScrollAtBottom = false;
+            m1ScrollAccum = 0;
+            m1LastScrollUpdate = now;
+            m1ScrollHoldUntil = now + 700UL;
+            blitMode1Text(idx, thoughtColor, 0);
+        }
+    } else if (now < m1ScrollHoldUntil) {
+        m1LastScrollUpdate = now;
+        m1ScrollAccum = 0;
+        textScrolling = false;
+    } else {
+        textScrolling = true;
+        uint32_t dt = now - m1LastScrollUpdate;
+        m1LastScrollUpdate = now;
+        if (dt > 250) dt = 250;
+        m1ScrollAccum += (float)dt * m2ScrollPxPerSec() / 1000.0f;
+        int steps = (int)m1ScrollAccum;
+        if (steps > 0) {
+            m1ScrollAccum -= steps;
+            m1ScrollOffset += steps;
+            if (m1ScrollOffset >= m1MaxScroll) {
+                m1ScrollOffset = m1MaxScroll;
+                m1ScrollAtBottom = true;
+                m1ScrollHoldUntil = now + 2500UL;
+                textScrolling = false;
+            }
+            blitMode1Text(idx, thoughtColor, 0);
+        }
+    }
+    runMode1Effects(now);
+}
+
 static void updateMode1(uint32_t now) {
     if (!contentActive) return;
+    if (m1FadeActive && now - m1FadeStart > 1500UL) {
+        m1FadeActive = false;
+        m1Redraw(thoughtColor, 0);
+    }
+    if (m1Overflow) {
+        updateMode1Overflow(now);
+        return;
+    }
 
     // initial thinking pause, cursor blinking at the start position
     if (typingActive && now < thinkUntil) {
@@ -1818,55 +2092,8 @@ static void updateMode1(uint32_t now) {
         }
     }
 
-    // occasional subtle visual effects (idle only)
-    if (optEffects && !m1FadeActive) {
-        if (m1Fx == 0 && now >= m1FxNextAt) {
-            uint32_t r = esp_random() % 100;
-            if (r < 55) m1Fx = 1;        // soft pulse
-            else if (r < 85) m1Fx = 2;   // scanline sweep
-            else m1Fx = 3;               // brief glitch
-            m1FxStart = now;
-            if (m1Fx == 1) m1FxUntil = now + 1800;
-            else if (m1Fx == 2) m1FxUntil = now + 1000;
-            else m1FxUntil = now + 220;
-            m1FxLastBlit = 0;
-        }
-        if (m1Fx != 0) {
-            if (now >= m1FxUntil) {
-                m1Redraw(thoughtColor, 0);
-                m1Fx = 0;
-                m1FxNextAt = now + 18000 + (esp_random() % 25000);
-            } else {
-                uint32_t interval = (m1Fx == 3) ? 45 : 55;
-                if (m1FxLastBlit == 0 || now - m1FxLastBlit >= interval) {
-                    m1FxLastBlit = now;
-                    bool wasCursor = cursorShown;
-                    hideCursor();
-                    if (m1Fx == 1) {
-                        float p = (float)(now - m1FxStart) /
-                                  (float)(m1FxUntil - m1FxStart);
-                        float s = sinf(p * 3.14159f);
-                        blitMode1Text(idx, brighten565(thoughtColor, 0.10f * s), 0);
-                    } else if (m1Fx == 2) {
-                        blitMode1Text(idx, thoughtColor, 0);
-                        float p = (float)(now - m1FxStart) /
-                                  (float)(m1FxUntil - m1FxStart);
-                        int y = HEADER_H + 8 +
-                                (int)(p * (SCREEN_H - HEADER_H - 20));
-                        gfx->fillRect(0, y, SCREEN_W, 2,
-                                      blend565(bgColor, thoughtColor, 0.22f));
-                    } else {
-                        blitMode1Text(idx, thoughtColor, 0);
-                        drawMode1Glitch(now);
-                    }
-                    if (wasCursor) {
-                        cursorShown = false;
-                        showCursor();
-                    }
-                }
-            }
-        }
-    }
+    // occasional readability-safe effects (idle only)
+    runMode1Effects(now);
 
     // finished cursor blink (5s)
     if (typingFinished) {
@@ -2239,11 +2466,21 @@ void displayStartTyping(const String& text, const String& mood, uint32_t now,
     }
 
     wrapText(text);
+    m1MaxScroll = m1ComputeMaxScroll();
+    m1Overflow = m1MaxScroll > 0;
+    m1ScrollOffset = 0;
+    m1ScrollAccum = 0;
+    m1ScrollAtBottom = false;
+    m1HoldUntil = 0;
+    m1ScrollHoldUntil = 0;
+    m1LastScrollUpdate = now;
+    canvasDirty = true;
     curX = marginX;
     curY = textTop;
     cursorX = marginX;
     cursorY = textTop;
     typingActive = wrappedLen > 0;
+    replayTyping = false;
     typingFinished = !typingActive;
     if (typingFinished) finishedAt = now;
     m1FadeActive = false;
@@ -2251,7 +2488,18 @@ void displayStartTyping(const String& text, const String& mood, uint32_t now,
     m1FxNextAt = now + 18000 + (esp_random() % 22000);
     m1FxLastBlit = 0;
     cursorShown = false;
-    if (wrappedLen > 0) showCursor();
+    if (wrappedLen > 0) {
+        if (m1Overflow) {
+            int x, y;
+            if (m1CursorPos(0, x, y)) {
+                cursorX = x;
+                cursorY = y;
+                showCursor();
+            }
+        } else {
+            showCursor();
+        }
+    }
     blinkingNow = true;
 }
 
@@ -2306,14 +2554,29 @@ void displayShowStatic(const String& text, const String& mood, int mode) {
 
     wrapText(text);
     idx = wrappedLen;
+    m1MaxScroll = m1ComputeMaxScroll();
+    m1Overflow = m1MaxScroll > 0;
+    m1ScrollOffset = 0;
+    m1ScrollAccum = 0;
+    m1ScrollAtBottom = false;
+    m1LastScrollUpdate = now;
     typingActive = false;
+    replayTyping = false;
     typingFinished = false;
     finishedAt = 0;
     m1Fx = 0;
     m1FxNextAt = now + 18000 + (esp_random() % 22000);
     m1FxLastBlit = 0;
     hideCursor();
-    m1StartFade(now);
+    if (m1Overflow) {
+        m1FadeActive = false;
+        m1HoldUntil = now + 1200UL;
+        m1ScrollHoldUntil = now + 1200UL;
+        blitMode1Text(idx, thoughtColor, 0);
+        canvasDirty = false;
+    } else {
+        m1StartFade(now);
+    }
 }
 
 void displayUpdate(uint32_t now) {
