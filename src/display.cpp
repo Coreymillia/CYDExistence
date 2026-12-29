@@ -2030,9 +2030,17 @@ static void drawClockFace(time_t t) {
         gfx->print(msg2);
         return;
     }
-    struct tm* lt = localtime(&t);
-    struct tm* gt = gmtime(&t);
-    if (!lt || !gt) return;
+    // localtime() and gmtime() return pointers to the same static buffer in
+    // newlib, so copy each immediately before calling the other.
+    struct tm ltm, gtm;
+    struct tm* ltp = localtime(&t);
+    if (!ltp) return;
+    ltm = *ltp;
+    struct tm* gtp = gmtime(&t);
+    if (!gtp) return;
+    gtm = *gtp;
+    struct tm* lt = &ltm;
+    struct tm* gt = &gtm;
     static const char* DAYS[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
     static const char* MONTHS[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};

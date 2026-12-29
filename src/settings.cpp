@@ -45,6 +45,11 @@ Settings loadSettings() {
     if (parseHHMM(s.wakeTime, -1) < 0) s.wakeTime = DEF_WAKE;
     if (parseHHMM(s.sleepTime, -1) < 0) s.sleepTime = DEF_SLEEP;
     if (s.tz.length() == 0) s.tz = DEF_TZ;
+    float tmp;
+    if (s.latitude.length() && !parseCoord(s.latitude, -90.0f, 90.0f, tmp))
+        s.latitude = "";
+    if (s.longitude.length() && !parseCoord(s.longitude, -180.0f, 180.0f, tmp))
+        s.longitude = "";
     return s;
 }
 

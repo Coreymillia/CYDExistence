@@ -61,6 +61,7 @@ static bool forecastValid = false;
 static uint32_t forecastFetchedAt = 0;
 static uint32_t forecastLastAttempt = 0;
 static bool forecastAttempted = false;
+static String forecastError;
 
 static void refreshWeatherPanel() {
     if (!settings.hasGps()) {
@@ -69,8 +70,10 @@ static void refreshWeatherPanel() {
         return;
     }
     if (!forecastValid) {
-        displaySetWeatherData(false, "WEATHER", "Fetching forecast...", "", "",
-                              "", weatherAlertSummary, weatherHasAlerts);
+        String detail = forecastError.length() ? forecastError
+                                               : String("Fetching forecast...");
+        displaySetWeatherData(false, "WEATHER", detail, "", "", "",
+                              weatherAlertSummary, weatherHasAlerts);
         return;
     }
     String head = forecast.periodName + " " + forecast.temp;
@@ -126,6 +129,7 @@ static void resetWeatherState() {
     forecastAttempted = false;
     forecastLastAttempt = 0;
     forecastFetchedAt = 0;
+    forecastError = "";
     forecast = ForecastResult();
     weatherLine = "";
     refreshWeatherPanel();
@@ -728,11 +732,13 @@ static void maybeFetchWeather(uint32_t nowMs) {
             forecast = fr;
             forecastValid = true;
             forecastFetchedAt = nowMs;
+            forecastError = "";
             Serial.printf("[forecast] %s %s %s\n",
                           fr.periodName.c_str(), fr.shortForecast.c_str(),
                           fr.temp.c_str());
         } else {
             forecastValid = false;
+            forecastError = "Forecast: " + fr.error;
             Serial.printf("[forecast] failed: %s\n", fr.error.c_str());
         }
     }
@@ -1048,6 +1054,9 @@ void loop() {
             nextCannedAt = nowMs + 2500UL;
             Serial.println("[sleep] screensaver on (no Groq requests)");
         }
+        // Weather is NWS-only (not Groq) and should keep updating even while
+        // the sleep screensaver is running.
+        maybeFetchWeather(nowMs);
         if (!settingsOpen && !editorOpen && !historyOpen &&
             !displayTypingActive() && nowMs >= nextCannedAt) {
             String text, mood;
