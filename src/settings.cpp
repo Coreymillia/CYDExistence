@@ -26,6 +26,9 @@ Settings loadSettings() {
     s.mode = p.getUChar("mode", MODE_CALM);
     s.bgColor = p.getUChar("bg", DEF_BG_COLOR);
     s.textColor = p.getUChar("txt", DEF_TEXT_COLOR);
+    s.typewriter = p.getBool("typew", true);
+    s.effects = p.getBool("fx", true);
+    s.scrollSpeed = p.getUChar("scroll", 1);
     s.latitude = p.getString("lat", "");
     s.longitude = p.getString("lon", "");
     p.end();
@@ -33,6 +36,7 @@ Settings loadSettings() {
     if (s.mode < MODE_CALM || s.mode > MODE_MAX) s.mode = MODE_CALM;
     if (s.bgColor >= 6) s.bgColor = DEF_BG_COLOR;
     if (s.textColor >= 8) s.textColor = DEF_TEXT_COLOR;
+    if (s.scrollSpeed > 2) s.scrollSpeed = 1;
     if (s.dailyBudget < 1) s.dailyBudget = 1;
     if (s.dailyBudget > MAX_BUDGET) s.dailyBudget = MAX_BUDGET;
     if (parseHHMM(s.wakeTime, -1) < 0) s.wakeTime = DEF_WAKE;
@@ -57,6 +61,9 @@ void saveSettings(const Settings& s) {
     p.putUChar("mode", s.mode);
     p.putUChar("bg", s.bgColor);
     p.putUChar("txt", s.textColor);
+    p.putBool("typew", s.typewriter);
+    p.putBool("fx", s.effects);
+    p.putUChar("scroll", s.scrollSpeed);
     p.putString("lat", s.latitude);
     p.putString("lon", s.longitude);
     p.end();

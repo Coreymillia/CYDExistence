@@ -128,7 +128,8 @@ static void renderMain() {
                                 settings.colorSwap, settings.demoMode, wakeMin,
                                 sleepMin, settings.bgColor, settings.textColor,
                                 settings.dailyBudget, settings.latitude,
-                                settings.longitude);
+                                settings.longitude, settings.typewriter,
+                                settings.effects, settings.scrollSpeed);
     } else {
         refreshHeader();
         if (haveThought) {
@@ -361,7 +362,7 @@ static bool handleUiTap(int x, int y) {
                 saveSettings(settings);
                 displaySetColors(settings.bgColor, settings.textColor);
             }
-        } else {  // page 2
+        } else if (settingsPage == 2) {
             switch (row) {
                 case 0:
                     openEditor(0);
@@ -385,6 +386,39 @@ static bool handleUiTap(int x, int y) {
                     weatherLastAttempt = 0;
                     Serial.println("[weather] refresh requested");
                     break;
+            }
+        } else {  // page 4: display options
+            switch (row) {
+                case 0:
+                    settings.typewriter = !settings.typewriter;
+                    saveSettings(settings);
+                    displaySetOptions(settings.typewriter, settings.effects,
+                                      settings.scrollSpeed);
+                    break;
+                case 1:
+                    settings.effects = !settings.effects;
+                    saveSettings(settings);
+                    displaySetOptions(settings.typewriter, settings.effects,
+                                      settings.scrollSpeed);
+                    break;
+                case 2: {
+                    int idx = settings.scrollSpeed;
+                    if (rightArrow) idx = (idx + 1) % 3;
+                    else if (leftArrow) idx = (idx + 2) % 3;
+                    settings.scrollSpeed = (uint8_t)idx;
+                    saveSettings(settings);
+                    displaySetOptions(settings.typewriter, settings.effects,
+                                      settings.scrollSpeed);
+                    break;
+                }
+                case 3:
+                    displayStop();
+                    settingsOpen = false;
+                    settingsPage = 0;
+                    historyOpen = true;
+                    historyIndex = 0;
+                    renderHistory();
+                    return true;
             }
         }
         renderMain();
@@ -593,9 +627,13 @@ static void printStatus(uint32_t nowMs) {
     Serial.printf("Today (UTC): %u/%u  boot: %u  total thoughts: %u\n",
                   mem.dayCount, settings.dailyBudget, mem.bootCount,
                   mem.totalThoughts);
-    Serial.printf("Colors: bg %s, text %s  GPS: %s,%s  weather: %s\n",
+    Serial.printf("Colors: bg %s, text %s  typing:%s fx:%s scroll:%s\n",
                   displayBgName(settings.bgColor),
                   displayTextName(settings.textColor),
+                  settings.typewriter ? "on" : "off",
+                  settings.effects ? "on" : "off",
+                  displayScrollSpeedName(settings.scrollSpeed));
+    Serial.printf("GPS: %s,%s  weather: %s\n",
                   settings.latitude.length() ? settings.latitude.c_str() : "-",
                   settings.longitude.length() ? settings.longitude.c_str() : "-",
                   weatherValid ? (weatherLine.length() ? weatherLine.c_str() : "(none)") : "(not fetched)");
@@ -708,6 +746,8 @@ void setup() {
     sleepMin = parseHHMM(settings.sleepTime, 23 * 60);
     currentMode = settings.mode;
     displaySetColors(settings.bgColor, settings.textColor);
+    displaySetOptions(settings.typewriter, settings.effects,
+                      settings.scrollSpeed);
 
     displayBegin(settings.invertDisplay, settings.colorSwap);
     touchBegin();

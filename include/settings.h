@@ -17,6 +17,9 @@ struct Settings {
     uint8_t mode = MODE_CALM;  // 1 = calm text, 2 = robot face
     uint8_t bgColor = DEF_BG_COLOR;
     uint8_t textColor = DEF_TEXT_COLOR;
+    bool typewriter = true;
+    bool effects = true;
+    uint8_t scrollSpeed = 1;   // 0 slow, 1 normal, 2 fast
     String latitude;           // decimal degrees, empty = not set
     String longitude;
 

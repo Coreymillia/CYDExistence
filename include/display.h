@@ -5,6 +5,8 @@ void displayBegin(bool invert, bool colorSwap);
 void displaySetInvert(bool invert);
 void displaySetColorSwap(bool swap);
 void displaySetColors(uint8_t bgIndex, uint8_t textIndex);
+void displaySetOptions(bool typewriter, bool effects, uint8_t scrollSpeed);
+const char* displayScrollSpeedName(uint8_t idx);
 const char* displayBgName(uint8_t idx);
 const char* displayTextName(uint8_t idx);
 uint8_t displayBgCount();
@@ -28,7 +30,9 @@ void displayClearAll(int mode);
 void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                              bool demoOn, int wakeMin, int sleepMin,
                              uint8_t bgIdx, uint8_t textIdx, uint16_t budget,
-                             const String& lat, const String& lon);
+                             const String& lat, const String& lon,
+                             bool typewriterOn, bool effectsOn,
+                             uint8_t scrollSpeed);
 void displayDrawEditor(const String& title, const String& value);
 const char* displayEditorKeyLabel(int idx);  // 0..15, row-major
 void displayDrawHistory(const String& text, const String& mood,

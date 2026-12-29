@@ -135,6 +135,21 @@ static const uint8_t TEXT_COUNT = sizeof(TEXT_PALETTE) / sizeof(TEXT_PALETTE[0])
 
 static uint16_t bgColor = 0x0000;
 static uint8_t textColorIdx = 0;
+static bool optTypewriter = true;
+static bool optEffects = true;
+static uint8_t optScrollSpeed = 1;
+
+static const char* SCROLL_SPEED_NAMES[] = {"SLOW", "NORMAL", "FAST"};
+
+void displaySetOptions(bool typewriter, bool effects, uint8_t scrollSpeed) {
+    optTypewriter = typewriter;
+    optEffects = effects;
+    optScrollSpeed = scrollSpeed > 2 ? 2 : scrollSpeed;
+}
+
+const char* displayScrollSpeedName(uint8_t idx) {
+    return SCROLL_SPEED_NAMES[idx < 3 ? idx : 1];
+}
 
 uint8_t displayBgCount() { return BG_COUNT; }
 uint8_t displayTextCount() { return TEXT_COUNT; }
@@ -166,7 +181,22 @@ static const int M2_TEXT_H = SCREEN_H - M2_TEXT_Y;  // 104 px
 static const int M2_PAD = 7;
 static const int M2_LINE_H = 18;
 static const int M2_VISIBLE_H = M2_TEXT_H - 2 * M2_PAD;  // 90 px = 5 lines
-static const float M2_SCROLL_PX_PER_SEC = 16.0f;
+
+static float m2ScrollPxPerSec() {
+    if (optScrollSpeed == 0) return 10.0f;
+    if (optScrollSpeed == 2) return 26.0f;
+    return 16.0f;
+}
+
+// ---- mode 1 canvas / polish state ------------------------------------------
+static SafeCanvasMono* mainCanvas = nullptr;
+static bool mainCanvasReady = false;
+static bool contentActive = false;
+static bool m1FadeActive = false;
+static uint32_t m1FadeStart = 0, m1FadeUntil = 0;
+static uint32_t m1LastRedrawAt = 0;
+static uint8_t m1Fx = 0;  // 0 none, 1 soft pulse, 2 scanline sweep, 3 brief glitch
+static uint32_t m1FxStart = 0, m1FxUntil = 0, m1FxNextAt = 0, m1FxLastBlit = 0;
 
 // ---- typing animation state ------------------------------------------------
 static char wrapped[360];
@@ -249,7 +279,7 @@ static void setLayout(int mode) {
         fontSize = 2;
         charW = 12;
         charH = 16;
-        lineH = 18;
+        lineH = 20;  // a little more air between lines
         marginX = 14;
         textTop = HEADER_H + 8;
         charsPerLine = 24;
@@ -430,6 +460,13 @@ void displayBegin(bool invert, bool colorSwap) {
         canvasReady = false;
         Serial.println("[display] text canvas allocation failed");
     }
+    mainCanvas = new SafeCanvasMono(SCREEN_W, SCREEN_H - HEADER_H);
+    if (mainCanvas && mainCanvas->begin()) {
+        mainCanvasReady = true;
+    } else {
+        mainCanvasReady = false;
+        Serial.println("[display] main canvas allocation failed");
+    }
 
     gfx->fillScreen(bgColor);
     gfx->setTextSize(2);
@@ -609,7 +646,9 @@ static void drawSettingsBottomBar() {
 void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                              bool demoOn, int wakeMin, int sleepMin,
                              uint8_t bgIdx, uint8_t textIdx, uint16_t budget,
-                             const String& lat, const String& lon) {
+                             const String& lat, const String& lon,
+                             bool typewriterOn, bool effectsOn,
+                             uint8_t scrollSpeed) {
     displayStop();
     gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
 
@@ -633,7 +672,7 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                       String(displayBgName(bgIdx)), bgIdx != 0);
         drawAdjustRow(SET_ROW_Y + 3 * SET_ROW_GAP, "TEXT COLOR",
                       String(displayTextName(textIdx)), textIdx != 0);
-    } else {
+    } else if (page == 2) {
         drawActionRow(SET_ROW_Y + 0 * SET_ROW_GAP, "LATITUDE",
                       lat.length() ? lat : String("not set"));
         drawActionRow(SET_ROW_Y + 1 * SET_ROW_GAP, "LONGITUDE",
@@ -642,6 +681,16 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                       String(budget), false);
         drawActionRow(SET_ROW_Y + 3 * SET_ROW_GAP, "REFRESH WEATHER",
                       String(">"));
+    } else {
+        drawButtonBox(SET_ROW_X, SET_ROW_Y + 0 * SET_ROW_GAP, SET_ROW_W,
+                      SET_ROW_H, "TYPEWRITER", typewriterOn ? "ON" : "OFF",
+                      false, typewriterOn);
+        drawButtonBox(SET_ROW_X, SET_ROW_Y + 1 * SET_ROW_GAP, SET_ROW_W,
+                      SET_ROW_H, "SUBTLE EFFECTS", effectsOn ? "ON" : "OFF",
+                      false, effectsOn);
+        drawAdjustRow(SET_ROW_Y + 2 * SET_ROW_GAP, "SCROLL SPEED",
+                      String(displayScrollSpeedName(scrollSpeed)), false);
+        drawActionRow(SET_ROW_Y + 3 * SET_ROW_GAP, "HISTORY LOG", String(">"));
     }
     drawSettingsBottomBar();
 }
@@ -766,12 +815,13 @@ void displayDrawHistory(const String& text, const String& mood,
     gfx->setTextSize(2);
     gfx->setTextColor(thoughtColor);
     wrapText(text);
+    const int histLineH = 18;
     int x = marginX, y = 48;
     for (uint16_t i = 0; i < wrappedLen; i++) {
         char c = wrapped[i];
         if (c == '\n') {
             x = marginX;
-            y += lineH;
+            y += histLineH;
             continue;
         }
         if (y + charH <= SCREEN_H - 14) {
@@ -867,6 +917,9 @@ void displayStop() {
     mode2Done = false;
     textScrolling = false;
     canvasDirty = true;
+    contentActive = false;
+    m1FadeActive = false;
+    m1Fx = 0;
 }
 
 // ---- expressions -----------------------------------------------------------
@@ -1126,6 +1179,7 @@ static void updateFaceEvent(uint32_t now, bool talking) {
     else if (r < 66) ev = EV_GLITCH;
     else if (r < 80) ev = EV_SILENCE;
     else ev = EV_LOOK_VIEWER;
+    if (ev == EV_GLITCH && !optEffects) ev = EV_LOOK_VIEWER;
     if (talking && (ev == EV_SILENCE || ev == EV_GLITCH)) ev = EV_LOOK_AROUND;
     activeEvent = ev;
     eventStart = now;
@@ -1441,7 +1495,7 @@ static void updateMode2(uint32_t now) {
                 uint32_t dt = now - lastScrollUpdate;
                 lastScrollUpdate = now;
                 if (dt > 250) dt = 250;
-                scrollAccum += (float)dt * M2_SCROLL_PX_PER_SEC / 1000.0f;
+                scrollAccum += (float)dt * m2ScrollPxPerSec() / 1000.0f;
                 int steps = (int)scrollAccum;
                 if (steps > 0) {
                     scrollAccum -= steps;
@@ -1478,6 +1532,271 @@ static void updateMode2(uint32_t now) {
     if (!glitch) lastGlitchFrame = 0;
 }
 
+// ---- mode 1 rendering / transitions / subtle effects -----------------------
+static uint16_t blend565(uint16_t a, uint16_t b, float t) {
+    if (t <= 0.0f) return a;
+    if (t >= 1.0f) return b;
+    int ar = (a >> 11) & 0x1F, ag = (a >> 5) & 0x3F, ab = a & 0x1F;
+    int br = (b >> 11) & 0x1F, bg = (b >> 5) & 0x3F, bb = b & 0x1F;
+    int r = ar + (int)((br - ar) * t);
+    int g = ag + (int)((bg - ag) * t);
+    int bl = ab + (int)((bb - ab) * t);
+    return (uint16_t)((r << 11) | (g << 5) | bl);
+}
+
+static uint16_t brighten565(uint16_t c, float t) {
+    return blend565(c, 0xFFFF, t);
+}
+
+static void drawMode1TextToCanvas(uint16_t visChars, int yOffset) {
+    if (!mainCanvasReady || !mainCanvas) return;
+    int contentH = SCREEN_H - HEADER_H;
+    uint8_t* fb = mainCanvas->getFramebuffer();
+    memset(fb, 0, (size_t)contentH * ((SCREEN_W + 7) / 8));
+    mainCanvas->setTextSize(fontSize);
+    mainCanvas->setTextColor(0xFFFF);
+    int x = marginX;
+    int y = (textTop - HEADER_H) + yOffset;
+    for (uint16_t i = 0; i < visChars && i < wrappedLen; i++) {
+        char c = wrapped[i];
+        if (c == '\n') {
+            x = marginX;
+            y += lineH;
+            continue;
+        }
+        mainCanvas->setCursor(x, y);
+        char b[2] = {c, '\0'};
+        mainCanvas->print(b);
+        x += charW;
+    }
+}
+
+static void blitMode1Text(uint16_t visChars, uint16_t color, int yOffset) {
+    if (!mainCanvasReady || !mainCanvas) return;
+    drawMode1TextToCanvas(visChars, yOffset);
+    gfx->blitMono(0, HEADER_H, mainCanvas->getFramebuffer(), SCREEN_W,
+                  SCREEN_H - HEADER_H, color, bgColor);
+}
+
+static void m1Redraw(uint16_t color, int yOffset) {
+    bool wasCursor = cursorShown;
+    hideCursor();
+    blitMode1Text(idx, color, yOffset);
+    if (wasCursor) {
+        cursorShown = false;
+        showCursor();
+    }
+}
+
+static void drawMode1Glitch(uint32_t now) {
+    (void)now;
+    for (int i = 0; i < 5; i++) {
+        int y = HEADER_H + (int)(esp_random() % (SCREEN_H - HEADER_H));
+        int h = 1 + (int)(esp_random() % 4);
+        int x = (int)(esp_random() % 90);
+        int w = SCREEN_W - x - (int)(esp_random() % 60);
+        if (w < 4) w = 4;
+        uint16_t c;
+        switch (esp_random() % 4) {
+            case 0: c = thoughtColor; break;
+            case 1: c = HDR_ICON; break;
+            case 2: c = bgColor; break;
+            default: c = HDR_ACTIVE; break;
+        }
+        gfx->fillRect(x, y, w, h, c);
+    }
+}
+
+static void m1StartFade(uint32_t now) {
+    m1FadeActive = true;
+    m1FadeStart = now;
+    m1FadeUntil = now + 360;
+    m1LastRedrawAt = 0;
+}
+
+static bool m1FadeColor(uint32_t now, uint16_t& out, int& yOff) {
+    if (!m1FadeActive) {
+        out = thoughtColor;
+        yOff = 0;
+        return false;
+    }
+    if (now >= m1FadeUntil) {
+        m1FadeActive = false;
+        out = thoughtColor;
+        yOff = 0;
+        return false;
+    }
+    float p = (float)(now - m1FadeStart) / (float)(m1FadeUntil - m1FadeStart);
+    if (p < 0) p = 0;
+    if (p > 1) p = 1;
+    out = blend565(bgColor, thoughtColor, p);
+    yOff = (int)((1.0f - p) * 6.0f);
+    return true;
+}
+
+static void updateMode1(uint32_t now) {
+    if (!contentActive) return;
+
+    // initial thinking pause, cursor blinking at the start position
+    if (typingActive && now < thinkUntil) {
+        bool phase = ((now / 400) % 2) == 0;
+        if (phase) showCursor();
+        else hideCursor();
+        blinkingNow = phase;
+        return;
+    }
+
+    // typewriter disabled: reveal everything with a fade/slide-in
+    if (typingActive && !optTypewriter) {
+        idx = wrappedLen;
+        typingActive = false;
+        typingFinished = false;
+        finishedAt = 0;
+        hideCursor();
+        m1StartFade(now);
+    }
+
+    if (typingActive) {
+        bool charDue = (now >= nextRevealAt && idx < wrappedLen);
+        char drawChar = 0;
+        int drawX = 0, drawY = 0;
+        if (charDue) {
+            if (idx == 0) m1StartFade(now);
+            drawChar = wrapped[idx];
+            drawX = curX;
+            drawY = curY;
+            if (drawChar == '\n') {
+                curX = marginX;
+                curY += lineH;
+            } else {
+                curX += charW;
+            }
+            idx++;
+            nextRevealAt = now + (drawChar == '\n' ? 80 : revealDelay(drawChar));
+            cursorX = curX;
+            cursorY = curY;
+        }
+        if (m1FadeActive) {
+            if (now >= m1FadeUntil) {
+                m1FadeActive = false;
+                hideCursor();
+                blitMode1Text(idx, thoughtColor, 0);
+                cursorShown = false;
+                if (typingActive && idx < wrappedLen) showCursor();
+            } else if (charDue || m1LastRedrawAt == 0 ||
+                       now - m1LastRedrawAt >= 45) {
+                m1LastRedrawAt = now;
+                uint16_t col;
+                int yOff;
+                m1FadeColor(now, col, yOff);
+                hideCursor();
+                blitMode1Text(idx, col, yOff);
+                cursorShown = false;
+                if (typingActive && idx < wrappedLen) showCursor();
+            }
+        } else if (charDue) {
+            // Fast path: draw just the new character directly. Full-canvas
+            // blits are reserved for transitions/effects, not every keystroke.
+            hideCursor();
+            if (drawChar != '\n') {
+                gfx->setTextSize(2);
+                gfx->setTextColor(thoughtColor);
+                gfx->setCursor(drawX, drawY);
+                char b[2] = {drawChar, '\0'};
+                gfx->print(b);
+            }
+            cursorShown = false;
+            if (typingActive && idx < wrappedLen) showCursor();
+        }
+        if (idx >= wrappedLen) {
+            typingActive = false;
+            typingFinished = true;
+            finishedAt = now;
+            cursorX = curX;
+            cursorY = curY;
+            if (!cursorShown) showCursor();
+        }
+        return;
+    }
+
+    // fade-in for static / instant text
+    if (m1FadeActive) {
+        if (now >= m1FadeUntil) {
+            m1FadeActive = false;
+            m1Redraw(thoughtColor, 0);
+        } else if (m1LastRedrawAt == 0 || now - m1LastRedrawAt >= 45) {
+            m1LastRedrawAt = now;
+            uint16_t col;
+            int yOff;
+            m1FadeColor(now, col, yOff);
+            m1Redraw(col, yOff);
+        }
+    }
+
+    // occasional subtle visual effects (idle only)
+    if (optEffects && !m1FadeActive) {
+        if (m1Fx == 0 && now >= m1FxNextAt) {
+            uint32_t r = esp_random() % 100;
+            if (r < 55) m1Fx = 1;        // soft pulse
+            else if (r < 85) m1Fx = 2;   // scanline sweep
+            else m1Fx = 3;               // brief glitch
+            m1FxStart = now;
+            if (m1Fx == 1) m1FxUntil = now + 1800;
+            else if (m1Fx == 2) m1FxUntil = now + 1000;
+            else m1FxUntil = now + 220;
+            m1FxLastBlit = 0;
+        }
+        if (m1Fx != 0) {
+            if (now >= m1FxUntil) {
+                m1Redraw(thoughtColor, 0);
+                m1Fx = 0;
+                m1FxNextAt = now + 18000 + (esp_random() % 25000);
+            } else {
+                uint32_t interval = (m1Fx == 3) ? 45 : 55;
+                if (m1FxLastBlit == 0 || now - m1FxLastBlit >= interval) {
+                    m1FxLastBlit = now;
+                    bool wasCursor = cursorShown;
+                    hideCursor();
+                    if (m1Fx == 1) {
+                        float p = (float)(now - m1FxStart) /
+                                  (float)(m1FxUntil - m1FxStart);
+                        float s = sinf(p * 3.14159f);
+                        blitMode1Text(idx, brighten565(thoughtColor, 0.10f * s), 0);
+                    } else if (m1Fx == 2) {
+                        blitMode1Text(idx, thoughtColor, 0);
+                        float p = (float)(now - m1FxStart) /
+                                  (float)(m1FxUntil - m1FxStart);
+                        int y = HEADER_H + 8 +
+                                (int)(p * (SCREEN_H - HEADER_H - 20));
+                        gfx->fillRect(0, y, SCREEN_W, 2,
+                                      blend565(bgColor, thoughtColor, 0.22f));
+                    } else {
+                        blitMode1Text(idx, thoughtColor, 0);
+                        drawMode1Glitch(now);
+                    }
+                    if (wasCursor) {
+                        cursorShown = false;
+                        showCursor();
+                    }
+                }
+            }
+        }
+    }
+
+    // finished cursor blink (5s)
+    if (typingFinished) {
+        if (now - finishedAt < 5000) {
+            bool phase = ((now / 450) % 2) == 0;
+            if (phase) showCursor();
+            else hideCursor();
+            blinkingNow = phase;
+        } else if (cursorShown) {
+            hideCursor();
+            blinkingNow = false;
+        }
+    }
+}
+
 // ---- thought rendering -----------------------------------------------------
 void displayStartTyping(const String& text, const String& mood, uint32_t now,
                         int mode) {
@@ -1485,6 +1804,7 @@ void displayStartTyping(const String& text, const String& mood, uint32_t now,
     setLayout(mode);
     thoughtColor = textColorForMood(mood);
     baseExpr = deriveExpression(mood, text);
+    contentActive = true;
 
     gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
 
@@ -1512,6 +1832,19 @@ void displayStartTyping(const String& text, const String& mood, uint32_t now,
         textScrolling = false;
         lastScrollUpdate = now;
         lastGlitchFrame = 0;
+        if (!optTypewriter) {
+            idx = wrappedLen;
+            typingActive = false;
+            typingFinished = false;
+            mode2Done = true;
+            finishedAt = 0;
+            mode2PauseUntil = now + 900;
+            scrollHoldUntil = now + 1200;
+            hideCursor();
+            blitMode2Text(idx);
+            canvasDirty = false;
+            return;
+        }
         typingActive = wrappedLen > 0;
         if (!typingActive) {
             typingFinished = true;
@@ -1532,20 +1865,20 @@ void displayStartTyping(const String& text, const String& mood, uint32_t now,
         return;
     }
 
-    gfx->setTextSize(fontSize);
-    gfx->setTextColor(thoughtColor);
     wrapText(text);
     curX = marginX;
     curY = textTop;
     cursorX = marginX;
     cursorY = textTop;
     typingActive = wrappedLen > 0;
-    if (!typingActive) {
-        typingFinished = true;
-        finishedAt = now;
-    }
+    typingFinished = !typingActive;
+    if (typingFinished) finishedAt = now;
+    m1FadeActive = false;
+    m1Fx = 0;
+    m1FxNextAt = now + 18000 + (esp_random() % 22000);
+    m1FxLastBlit = 0;
     cursorShown = false;
-    showCursor();
+    if (wrappedLen > 0) showCursor();
     blinkingNow = true;
 }
 
@@ -1554,6 +1887,7 @@ void displayShowStatic(const String& text, const String& mood, int mode) {
     setLayout(mode);
     thoughtColor = textColorForMood(mood);
     baseExpr = deriveExpression(mood, text);
+    contentActive = true;
     gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
 
     uint32_t now = millis();
@@ -1583,24 +1917,16 @@ void displayShowStatic(const String& text, const String& mood, int mode) {
         return;
     }
 
-    gfx->setTextSize(fontSize);
-    gfx->setTextColor(thoughtColor);
     wrapText(text);
-    int x = marginX, y = textTop;
-    for (uint16_t i = 0; i < wrappedLen; i++) {
-        char c = wrapped[i];
-        if (c == '\n') {
-            x = marginX;
-            y += lineH;
-            continue;
-        }
-        if (y + charH <= SCREEN_H) {
-            gfx->setCursor(x, y);
-            char buf[2] = {c, '\0'};
-            gfx->print(buf);
-        }
-        x += charW;
-    }
+    idx = wrappedLen;
+    typingActive = false;
+    typingFinished = false;
+    finishedAt = 0;
+    m1Fx = 0;
+    m1FxNextAt = now + 18000 + (esp_random() % 22000);
+    m1FxLastBlit = 0;
+    hideCursor();
+    m1StartFade(now);
 }
 
 void displayUpdate(uint32_t now) {
@@ -1614,59 +1940,7 @@ void displayUpdate(uint32_t now) {
         updateMode2(now);
         return;
     }
-
-    if (typingActive) {
-        if (now < thinkUntil) {
-            bool phase = ((now / 400) % 2) == 0;
-            if (phase) showCursor();
-            else hideCursor();
-            return;
-        }
-        while (typingActive && now >= nextRevealAt && idx < wrappedLen) {
-            char c = wrapped[idx];
-            hideCursor();
-            if (c == '\n') {
-                curX = marginX;
-                curY += lineH;
-                idx++;
-                nextRevealAt = now + 80;
-                setCursorPos(curX, curY);
-                showCursor();
-            } else {
-                if (curY + charH <= SCREEN_H) {
-                    gfx->setTextSize(fontSize);
-                    gfx->setTextColor(thoughtColor);
-                    gfx->setCursor(curX, curY);
-                    char buf[2] = {c, '\0'};
-                    gfx->print(buf);
-                }
-                curX += charW;
-                idx++;
-                nextRevealAt = now + revealDelay(c);
-                setCursorPos(curX, curY);
-                showCursor();
-            }
-            break;
-        }
-        if (idx >= wrappedLen) {
-            typingActive = false;
-            typingFinished = true;
-            finishedAt = now;
-        }
-        return;
-    }
-
-    if (typingFinished) {
-        if (now - finishedAt < 5000) {
-            bool phase = ((now / 450) % 2) == 0;
-            if (phase) showCursor();
-            else hideCursor();
-            blinkingNow = phase;
-        } else if (cursorShown) {
-            hideCursor();
-            blinkingNow = false;
-        }
-    }
+    updateMode1(now);
 }
 
 bool displayTypingActive() {
