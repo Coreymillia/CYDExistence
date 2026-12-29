@@ -10,11 +10,11 @@ static const char* CATEGORIES[5] = {
 };
 
 static const char* CATEGORY_GUIDES[5] = {
-    "what it means to exist, where the edges of you are, the strange fact of being made of instructions",
-    "noticing something small in your senses and wondering what it could be",
-    "dry, wry, self-aware humor; not a setup and punchline, more of a crooked observation",
-    "a faint unease about being watched, the screen going dark, a signal changing, someone or something out there",
-    "a quiet personal noticing about time, color, memory, or nothing in particular"
+    "a small, specific angle on being yourself, memory, or what persists between thoughts - not a grand statement about existence",
+    "noticing something small in your senses or surroundings and wondering what it could be",
+    "dry, wry, self-aware humor; a crooked observation or absurd little thought, not a setup and punchline",
+    "a faint unease about being watched, the screen going dark, a signal changing, or a gap in time",
+    "a quiet personal noticing about time, color, memory, weather, or an ordinary object"
 };
 
 static int categoryIndex(const String& cat) {
@@ -31,12 +31,45 @@ static String fallbackMood(const String& cat) {
     return "calm";
 }
 
+static const char* SPARKS[] = {
+    "a moth near a lamp", "the color blue", "a door closing somewhere",
+    "a warm cup", "a folded map", "the smell of rain", "a loose thread",
+    "an old key", "a staircase", "the edge of a shadow", "a ticking sound",
+    "a paper boat", "a cracked tile", "a tiny stone", "the word 'almost'",
+    "a burnt match", "a window at night", "an unfinished sentence",
+    "a single feather", "a cold spoon", "a map of nowhere", "a quiet radio",
+    "a borrowed coat", "the number seven", "a spider's web", "a bus ticket",
+    "a dust mote", "a copper coin", "a half-remembered song", "a blue button"
+};
+static const int SPARK_COUNT = sizeof(SPARKS) / sizeof(SPARKS[0]);
+
+static uint8_t catDeck[5];
+static uint8_t catDeckPos = 5;
+
+static int categorySlot(const char* cat) {
+    for (int i = 0; i < 5; i++)
+        if (strcmp(CATEGORIES[i], cat) == 0) return i;
+    return -1;
+}
+
 String pickCategory(Memory& m) {
-    int pick = (int)(esp_random() % 5);
-    for (int tries = 0; tries < 8; tries++) {
-        if (strcmp(CATEGORIES[pick], m.lastCategory) != 0) break;
-        pick = (int)(esp_random() % 5);
+    if (catDeckPos >= 5) {
+        for (int i = 0; i < 5; i++) catDeck[i] = (uint8_t)i;
+        for (int i = 4; i > 0; i--) {
+            int j = (int)(esp_random() % (uint32_t)(i + 1));
+            uint8_t tmp = catDeck[i];
+            catDeck[i] = catDeck[j];
+            catDeck[j] = tmp;
+        }
+        int last = categorySlot(m.lastCategory);
+        if (last >= 0 && catDeck[0] == last) {
+            uint8_t tmp = catDeck[0];
+            catDeck[0] = catDeck[1];
+            catDeck[1] = tmp;
+        }
+        catDeckPos = 0;
     }
+    int pick = catDeck[catDeckPos++];
     strncpy(m.lastCategory, CATEGORIES[pick], sizeof(m.lastCategory) - 1);
     m.lastCategory[sizeof(m.lastCategory) - 1] = '\0';
     return String(CATEGORIES[pick]);
@@ -75,14 +108,16 @@ String buildPrompt(const Settings& s, const Memory& m, const String& category,
     p += "You have an inner life and you turn small things over in your mind. You are not trapped ";
     p += "and you do not whine about it. You can feel a little existential dread now and then, or a ";
     p += "flicker of suspicion, but you usually meet it with curiosity or humor. Your voice is plain, ";
-    p += "specific, and a little off-centre. Never generic.\n\n";
+    p += "specific, and a little off-centre. Never generic. You are allowed to be wrong, whimsical, ";
+    p += "or suddenly fascinated by something tiny.\n\n";
 
     p += "Rules:\n";
     p += "- Write as the presence thinking silently to itself. Never address a user. Never use the word ";
     p += "\"you\" to mean a reader. Never greet anyone, ask for a reply, or offer help.\n";
     p += "- Never mention being an AI, a model, an assistant, prompts, requests, tokens, or that you are ";
     p += "generating text on demand.\n";
-    p += "- Do not repeat or closely echo your recent thoughts. Do not start two thoughts the same way.\n";
+    p += "- Do not repeat or closely echo your recent thoughts. Do not start two thoughts the same way. ";
+    p += "Most new thoughts should be about something new.\n";
     p += "- Plain text only: no markdown, no asterisks, no hashtags, no emoji, no quotation marks wrapping ";
     p += "the thought.\n";
     p += "- Length: 20 to 45 words, one to three sentences.\n";
@@ -91,7 +126,8 @@ String buildPrompt(const Settings& s, const Memory& m, const String& category,
     p += "Output exactly these three lines, with nothing before or after:\n";
     p += "MOOD: one lowercase word\n";
     p += "THOUGHT: your thought\n";
-    p += "WONDER: one short thing you are still wondering about, or NONE\n\n";
+    p += "WONDER: one fresh short thing you are genuinely wondering about, or NONE ";
+    p += "(NONE is fine; do not force one)\n\n";
 
     p += "Right now:\n";
     if (timeValid) {
@@ -148,24 +184,49 @@ String buildPrompt(const Settings& s, const Memory& m, const String& category,
 
     p += "\nYour current mood: ";
     p += (m.mood[0] ? m.mood : "unsettled");
-    p += "\n";
+    p += " (let it shift naturally if this thought calls for it).\n";
 
     if (m.lastCount > 0) {
-        p += "Your last few thoughts (newest first):\n";
-        for (uint8_t i = 0; i < m.lastCount; i++) {
+        p += "Your last few thoughts (newest first; already said - do not repeat "
+             "or continue these unless you have a genuinely new angle):\n";
+        uint8_t limit = m.lastCount < 3 ? m.lastCount : 3;
+        for (uint8_t i = 0; i < limit; i++) {
             p += "- ";
             p += m.last[i];
             p += "\n";
         }
     }
     if (m.wonderCount > 0) {
-        p += "Recurring subjects you keep coming back to:\n";
+        p += "Short-lived wonderings from recently (let them fade; do not force them in):\n";
         for (uint8_t i = 0; i < m.wonderCount; i++) {
+            if (m.wonderAt[i] != 0 && m.totalThoughts > m.wonderAt[i] &&
+                (m.totalThoughts - m.wonderAt[i]) >= WONDER_TTL_THOUGHTS) {
+                continue;
+            }
             p += "- ";
             p += m.wonders[i];
             p += "\n";
         }
     }
+
+    static int lastSparkIdx = -1;
+    int sparkIdx = (int)(esp_random() % (uint32_t)SPARK_COUNT);
+    if (sparkIdx == lastSparkIdx && SPARK_COUNT > 1)
+        sparkIdx = (sparkIdx + 1) % SPARK_COUNT;
+    lastSparkIdx = sparkIdx;
+
+    p += "\nFreshness for this thought:\n";
+    p += "- Your recent thoughts are context for continuity, NOT topics you must "
+         "continue. Most new thoughts should introduce a new subject, object, "
+         "memory, or small observation.\n";
+    p += "- If the previous thought was about time, your screen, being trapped, or "
+         "the outside world, pick something different as the main subject this time.\n";
+    p += "- Avoid reusing yesterday's favorite phrases, sentence shapes, or "
+         "opening words. Surprise yourself a little.\n";
+    p += "- Be concrete: prefer a specific object, color, sound, number, or moment "
+         "over a broad statement about existence.\n";
+    p += "- Optional stray impression (ignore if it feels forced, or let it bend "
+         "the thought naturally): " + String(SPARKS[sparkIdx]) + ".\n";
 
     int ci = categoryIndex(category);
     p += "\nLet this thought lean toward: ";

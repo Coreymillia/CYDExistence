@@ -284,10 +284,17 @@ Each request carries a compact persistent memory (NVS):
 
 - birth timestamp, boot count (session number), last-thought timestamp,
   **total thoughts generated**
-- last 5 thoughts (newest first)
-- current mood and up to 3 recurring subjects / open "wonders"
+- last 5 thoughts stored in NVS, but only the **3 newest** are sent to the
+  model, clearly labelled as already-said context rather than topics to continue
+- current mood and up to 3 **short-lived wonders** (they expire after 10
+  thoughts unless refreshed)
 - UTC day + request count
 - pending screen touches since the last thought
+
+The thought angle uses a **shuffled deck** of all five categories, so every
+category comes up before any repeat. Each prompt also includes a random
+"stray impression" (a concrete object/word it may ignore) plus freshness,
+concreteness, and anti-repetition rules near the end of the prompt.
 
 Separately, the last **16** generated messages are kept in NVS (ring buffer,
 oldest overwritten) for the on-device history viewer — so if you were away you

@@ -17,6 +17,7 @@ struct Memory {
     uint8_t lastCount = 0;
 
     char wonders[MAX_WONDERS][MAX_WONDER_CHARS + 1];
+    uint32_t wonderAt[MAX_WONDERS] = {};  // totalThoughts when added
     uint8_t wonderCount = 0;
 
     // daily Groq attempt budget

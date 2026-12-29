@@ -108,6 +108,7 @@
 #define MAX_WONDER_CHARS  90
 #define RECENT_THOUGHTS   5
 #define MAX_WONDERS       3
+#define WONDER_TTL_THOUGHTS 10
 
 // Modes
 #define MODE_CALM  1

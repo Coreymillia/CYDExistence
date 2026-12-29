@@ -43,13 +43,25 @@ void memoryLoad(Memory& m) {
                 }
             }
             JsonArray wonArr = doc["won"].as<JsonArray>();
+            JsonArray waArr = doc["wa"].as<JsonArray>();
             if (!wonArr.isNull()) {
                 m.wonderCount = 0;
+                int idx = 0;
                 for (JsonVariant v : wonArr) {
                     if (m.wonderCount >= MAX_WONDERS) break;
                     copyTrim(m.wonders[m.wonderCount], sizeof(m.wonders[0]),
                              String((const char*)(v | "")));
-                    if (m.wonders[m.wonderCount][0]) m.wonderCount++;
+                    if (m.wonders[m.wonderCount][0]) {
+                        uint32_t at = 0;
+                        bool hasAt = false;
+                        if (!waArr.isNull() && idx < (int)waArr.size()) {
+                            at = waArr[idx] | 0UL;
+                            hasAt = true;
+                        }
+                        m.wonderAt[m.wonderCount] = hasAt ? at : m.totalThoughts;
+                        m.wonderCount++;
+                    }
+                    idx++;
                 }
             }
         }
@@ -76,8 +88,11 @@ void memorySave(const Memory& m) {
         lastArr.add(m.last[i]);
 
     JsonArray wonArr = doc["won"].to<JsonArray>();
-    for (uint8_t i = 0; i < m.wonderCount && i < MAX_WONDERS; i++)
+    JsonArray waArr = doc["wa"].to<JsonArray>();
+    for (uint8_t i = 0; i < m.wonderCount && i < MAX_WONDERS; i++) {
         wonArr.add(m.wonders[i]);
+        waArr.add(m.wonderAt[i]);
+    }
 
     String out;
     serializeJson(doc, out);
@@ -113,18 +128,39 @@ void memoryAddThought(Memory& m, const String& thought, const String& mood,
         copyTrim(m.mood, sizeof(m.mood), mood);
     }
 
+    // Wonders are short-lived: prune any older than the TTL.
+    uint32_t stamp = m.totalThoughts + 1;
+    uint8_t w = 0;
+    for (uint8_t i = 0; i < m.wonderCount; i++) {
+        if (m.wonderAt[i] == 0) m.wonderAt[i] = stamp;
+        bool expired = (stamp > m.wonderAt[i]) &&
+                       ((stamp - m.wonderAt[i]) >= WONDER_TTL_THOUGHTS);
+        if (expired) continue;
+        if (w != i) {
+            memcpy(m.wonders[w], m.wonders[i], sizeof(m.wonders[w]));
+            m.wonderAt[w] = m.wonderAt[i];
+        }
+        w++;
+    }
+    m.wonderCount = w;
+
     if (wonder.length() > 0) {
-        bool duplicate = false;
+        int duplicate = -1;
         for (uint8_t i = 0; i < m.wonderCount; i++) {
             if (strcasecmp(m.wonders[i], wonder.c_str()) == 0) {
-                duplicate = true;
+                duplicate = i;
                 break;
             }
         }
-        if (!duplicate) {
-            for (int i = MAX_WONDERS - 1; i > 0; i--)
+        if (duplicate >= 0) {
+            m.wonderAt[duplicate] = stamp;  // refreshed
+        } else {
+            for (int i = MAX_WONDERS - 1; i > 0; i--) {
                 memcpy(m.wonders[i], m.wonders[i - 1], sizeof(m.wonders[i]));
+                m.wonderAt[i] = m.wonderAt[i - 1];
+            }
             copyTrim(m.wonders[0], sizeof(m.wonders[0]), wonder);
+            m.wonderAt[0] = stamp;
             if (m.wonderCount < MAX_WONDERS) m.wonderCount++;
         }
     }
