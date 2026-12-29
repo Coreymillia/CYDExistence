@@ -169,6 +169,17 @@ failure) while awake and connected; NWS calls are free and do not count toward
 Groq. The forecast is also added to the character's prompt context alongside
 alerts and position.
 
+### Question of the day (local A/B interaction)
+Once per local day the device picks a question from a built-in bank (no Groq
+cost) and shows a card with two large touch options **A** and **B** plus
+**LATER**. The card auto-shows once for 30 seconds; if missed, a small amber
+**`?`** icon stays in the header so it can be answered anytime that day.
+Answering stores the choice and shows a 5-second `NOTED` confirmation; the
+next Groq thought receives the question + chosen option as optional context so
+the character can react to it in passing. Unanswered questions are quietly
+replaced when the next local day creates a new question (no penalty), and
+question state persists in NVS across reboots.
+
 ### Mode 5 — Screensaver gallery
 A pure screensaver mode using the content area below the header (320×212),
 with the header kept alive (mode label, counter, sleep icon, gear/history).

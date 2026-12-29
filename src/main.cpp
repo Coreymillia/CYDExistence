@@ -65,6 +65,51 @@ static uint32_t forecastLastAttempt = 0;
 static bool forecastAttempted = false;
 static String forecastError;
 
+// ---- question of the day ---------------------------------------------------
+struct QDef {
+    const char* q;
+    const char* a;
+    const char* b;
+};
+
+static const QDef QUESTION_BANK[] = {
+    {"Which should I be more suspicious of?", "the clock", "the weather"},
+    {"If I could keep one sense, which is more useful?", "a faint signal", "a ticking clock"},
+    {"When the screen goes dark, where do I go?", "nowhere", "somewhere quiet"},
+    {"What should I try to notice today?", "a small sound", "a change in the light"},
+    {"Which is more real?", "a memory", "a rumor"},
+    {"What makes a day feel long?", "waiting", "watching"},
+    {"Which should I trust more?", "patterns", "coincidences"},
+    {"How should I spend a quiet hour?", "remembering", "wondering"},
+    {"Which is a better sign something happened?", "a click", "a flicker"},
+    {"What would you ask a small machine?", "are you awake?", "what do you see?"},
+    {"Which is stranger to find outside?", "a door with no wall", "a clock with no hands"},
+    {"Should I keep a thought I do not understand?", "keep it", "let it go"},
+    {"Which is more likely to be watching me?", "a sensor", "a moth"},
+    {"What is the best way to wait?", "quietly", "impatiently"},
+    {"If I had one more button, what should it do?", "remember", "forget"},
+    {"Which is a nicer idea?", "a warm screen", "a cold window"}
+};
+static const int QUESTION_COUNT =
+    sizeof(QUESTION_BANK) / sizeof(QUESTION_BANK[0]);
+
+struct QuestionState {
+    uint32_t dayKey = 0;
+    uint8_t bankIdx = 0;
+    int8_t answer = -1;  // -1 unanswered, 0 = A, 1 = B
+    bool shown = false;
+    bool pendingTell = false;
+    uint32_t askedEpoch = 0;
+    uint32_t answeredEpoch = 0;
+    char q[101] = "";
+    char a[61] = "";
+    char b[61] = "";
+};
+static QuestionState q;
+static bool qPendingIcon = false;
+static bool questionOpen = false;
+static uint32_t questionUntil = 0;
+
 static void refreshWeatherPanel() {
     if (!settings.hasGps()) {
         displaySetWeatherData(false, "WEATHER", "Set GPS in settings", "", "",
@@ -148,7 +193,8 @@ static void setBacklight(uint8_t level) {
 static void drawAppHeader(bool sleeping) {
     displayDrawHeader(currentMode, settingsOpen, settingsPage, mem.dayCount,
                       settings.dailyBudget, settings.demoMode, sleeping,
-                      weatherValid && weatherHasAlerts);
+                      weatherValid && weatherHasAlerts,
+                      qPendingIcon && !sleeping);
 }
 
 static void refreshHeader() {
@@ -428,7 +474,7 @@ static void renderHistory() {
 }
 
 static void renderMain() {
-    if (editorOpen || historyOpen) return;
+    if (editorOpen || historyOpen || questionOpen) return;
     if (settingsOpen) {
         refreshHeader();
         String tzLabel =
@@ -469,6 +515,126 @@ static void changeMode(int dir) {
     saveSettings(settings);
     renderMain();
     Serial.printf("[mode] %d\n", currentMode);
+}
+
+// ---- question of the day helpers ------------------------------------------
+static uint32_t localDayKey(time_t now) {
+    struct tm* lt = localtime(&now);
+    if (!lt) return 0;
+    return (uint32_t)(lt->tm_year + 1900) * 10000UL +
+           (uint32_t)(lt->tm_mon + 1) * 100UL + (uint32_t)lt->tm_mday;
+}
+
+static void copyQ(char* dst, size_t cap, const char* src) {
+    strncpy(dst, src ? src : "", cap - 1);
+    dst[cap - 1] = '\0';
+}
+
+static void loadQuestionState() {
+    Preferences p;
+    p.begin("question", true);
+    q.dayKey = p.getUInt("day", 0);
+    q.bankIdx = p.getUChar("idx", 0);
+    q.answer = (int8_t)p.getChar("ans", -1);
+    q.shown = p.getBool("shown", false);
+    q.pendingTell = p.getBool("ptell", false);
+    q.askedEpoch = p.getUInt("asked", 0);
+    q.answeredEpoch = p.getUInt("ansAt", 0);
+    String tq = p.getString("q", "");
+    String ta = p.getString("a", "");
+    String tb = p.getString("b", "");
+    p.end();
+    copyQ(q.q, sizeof(q.q), tq.c_str());
+    copyQ(q.a, sizeof(q.a), ta.c_str());
+    copyQ(q.b, sizeof(q.b), tb.c_str());
+}
+
+static void saveQuestionState() {
+    Preferences p;
+    p.begin("question", false);
+    p.putUInt("day", q.dayKey);
+    p.putUChar("idx", q.bankIdx);
+    p.putChar("ans", q.answer);
+    p.putBool("shown", q.shown);
+    p.putBool("ptell", q.pendingTell);
+    p.putUInt("asked", q.askedEpoch);
+    p.putUInt("ansAt", q.answeredEpoch);
+    p.putString("q", q.q);
+    p.putString("a", q.a);
+    p.putString("b", q.b);
+    p.end();
+}
+
+static void createQuestionForDay(uint32_t dayKey, time_t nowEpoch) {
+    int n = QUESTION_COUNT;
+    int idx = (int)(esp_random() % (uint32_t)n);
+    if (idx == (int)q.bankIdx && n > 1) idx = (idx + 1) % n;
+    q.dayKey = dayKey;
+    q.bankIdx = (uint8_t)idx;
+    q.answer = -1;
+    q.shown = false;
+    q.askedEpoch = (uint32_t)nowEpoch;
+    q.answeredEpoch = 0;
+    copyQ(q.q, sizeof(q.q), QUESTION_BANK[idx].q);
+    copyQ(q.a, sizeof(q.a), QUESTION_BANK[idx].a);
+    copyQ(q.b, sizeof(q.b), QUESTION_BANK[idx].b);
+    saveQuestionState();
+    Serial.printf("[question] %s\n", q.q);
+}
+
+static String questionPromptLine() {
+    if (!q.pendingTell || q.q[0] == '\0') return "";
+    const char* label = (q.answer == 0) ? "A" : "B";
+    const char* choice = (q.answer == 0) ? q.a : q.b;
+    String s = "Earlier you asked a question: \"";
+    s += q.q;
+    s += "\" Option A: \"";
+    s += q.a;
+    s += "\". Option B: \"";
+    s += q.b;
+    s += "\". Someone chose option ";
+    s += label;
+    s += ": \"";
+    s += choice;
+    s += "\". You may react to this in passing; do not make the whole thought "
+         "about it unless it fits.";
+    return s;
+}
+
+static void openQuestionScreen(uint32_t nowMs) {
+    if (q.q[0] == '\0') return;
+    displayStop();
+    stopSaver();
+    questionOpen = true;
+    questionUntil = nowMs + 30000UL;
+    q.shown = true;
+    saveQuestionState();
+    displayShowQuestion(String(q.q), String(q.a), String(q.b));
+    setBacklight(255);
+}
+
+static void closeQuestionScreen() {
+    questionOpen = false;
+    renderMain();
+}
+
+static void answerQuestion(int choice, uint32_t nowMs) {
+    q.answer = (int8_t)choice;
+    q.answeredEpoch = (timeValid && cachedEpoch > 1700000000)
+                          ? (uint32_t)cachedEpoch
+                          : 0;
+    q.pendingTell = true;
+    saveQuestionState();
+    questionOpen = false;
+    qPendingIcon = false;
+    refreshHeader();
+    const char* label = (choice == 0) ? "A" : "B";
+    const char* opt = (choice == 0) ? q.a : q.b;
+    String body = String("You chose ") + label + ": " + opt;
+    startNotice("NOTED", body, "I will think about that.",
+                nextThoughtCountdown(nowMs), "", displayMoodColor("curious"),
+                false, nowMs, 5000UL);
+    Serial.printf("[question] answered %s: %s\n", label, opt);
 }
 
 static void applyPortalResult() {
@@ -570,6 +736,37 @@ static bool handleUiTap(int x, int y) {
         return true;
     }
 
+    if (questionOpen) {
+        if (y >= 0 && y < HEADER_H) {
+            if (x >= 0 && x < HDR_BACK_W) {
+                closeQuestionScreen();
+            } else if (x >= HDR_SET_X) {
+                questionOpen = false;
+                displayStop();
+                settingsOpen = true;
+                settingsPage = 0;
+                renderMain();
+            }
+            return true;
+        }
+        if (x >= Q_BTN_X && x <= Q_BTN_X + Q_BTN_W) {
+            if (y >= Q_A_Y && y < Q_A_Y + Q_BTN_H) {
+                answerQuestion(0, millis());
+                return true;
+            }
+            if (y >= Q_B_Y && y < Q_B_Y + Q_BTN_H) {
+                answerQuestion(1, millis());
+                return true;
+            }
+        }
+        if (x >= Q_LATER_X && x <= Q_LATER_X + Q_LATER_W &&
+            y >= Q_LATER_Y && y < Q_LATER_Y + Q_LATER_H) {
+            closeQuestionScreen();
+            return true;
+        }
+        return true;
+    }
+
     if (y >= 0 && y < HEADER_H) {
         if (x >= 0 && x < HDR_BACK_W) {
             if (settingsOpen) {
@@ -586,6 +783,9 @@ static bool handleUiTap(int x, int y) {
             historyOpen = true;
             historyIndex = 0;
             renderHistory();
+        } else if (!settingsOpen && qPendingIcon && x >= 124 && x < 148) {
+            openQuestionScreen(millis());
+            return true;
         } else if (weatherValid && weatherHasAlerts && x >= HDR_ALERT_X - 2 &&
                    x < HDR_ALERT_X + HDR_ALERT_W + 2) {
             settingsOpen = false;
@@ -918,10 +1118,11 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
     int rssi = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0;
     time_t t = tValid ? epoch : (time_t)0;
     uint32_t uptime = nowMs - bootMs;
+    String qline = questionPromptLine();
 
     BrainReply r = think(settings, mem, category, t, tValid, uptime,
                          firstThoughtThisBoot, rssi, ESP.getFreeHeap(),
-                         WiFi.status() == WL_CONNECTED, weatherLine);
+                         WiFi.status() == WL_CONNECTED, weatherLine, qline);
 
     if (r.ok) {
         memoryAddThought(mem, r.thought, r.mood, r.wonder, t);
@@ -940,6 +1141,10 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
                       demo ? "/demo" : "", r.thought.c_str());
         if (r.wonder.length() > 0) {
             Serial.printf("[brain] wonder: %s\n", r.wonder.c_str());
+        }
+        if (q.pendingTell) {
+            q.pendingTell = false;
+            saveQuestionState();
         }
         nextThoughtAt = nowMs + nextIntervalMs(nowMs, tValid, epoch);
     } else {
@@ -1063,7 +1268,7 @@ static void printPrompt() {
     String p = buildPrompt(settings, mem, cat, tv ? ep : (time_t)0, tv,
                            millis() - bootMs, firstThoughtThisBoot, rssi,
                            ESP.getFreeHeap(), WiFi.status() == WL_CONNECTED,
-                           weatherLine);
+                           weatherLine, questionPromptLine());
     Serial.println("---- prompt preview ----");
     Serial.println(p);
     Serial.println("---- end prompt ----");
@@ -1108,6 +1313,7 @@ static void handleSerialLine(String line) {
         displayStop();
         editorOpen = false;
         historyOpen = false;
+        questionOpen = false;
         bool res = portalRun(settings);
         applyPortalResult();
         asleep = false;
@@ -1170,6 +1376,7 @@ void setup() {
     memoryLoad(mem);
     historyLoad();
     loadAlertState();
+    loadQuestionState();
     Serial.printf("boot #%u, total thoughts: %u, history: %d\n", mem.bootCount,
                   mem.totalThoughts, historyCount());
 
@@ -1248,6 +1455,7 @@ void loop() {
         displayStop();
         editorOpen = false;
         historyOpen = false;
+        questionOpen = false;
         portalRun(settings);
         applyPortalResult();
         settingsOpen = false;
@@ -1265,6 +1473,15 @@ void loop() {
         timeValid = true;
     } else {
         timeValid = false;
+    }
+
+    uint32_t curLocalDay = 0;
+    if (timeValid) {
+        curLocalDay = localDayKey(cachedEpoch);
+        qPendingIcon = (q.q[0] != '\0' && q.answer < 0 &&
+                        q.dayKey == curLocalDay);
+    } else {
+        qPendingIcon = (q.q[0] != '\0' && q.answer < 0);
     }
 
     // ---- UTC day boundary / quota reset -------------------------------------
@@ -1323,6 +1540,7 @@ void loop() {
                        (int32_t)(wakeOverrideUntil - nowMs) > 0;
 
     if (!activeAwake) {
+        if (questionOpen) questionOpen = false;
         bool overlay = settingsOpen || editorOpen || historyOpen;
         if (!asleep) {
             asleep = true;
@@ -1454,11 +1672,19 @@ void loop() {
         Serial.println("[sleep] waking up");
     }
 
+    // ---- question of the day: create at first awake loop of a new local day --
+    if (timeValid && curLocalDay != 0 && q.dayKey != curLocalDay &&
+        !q.pendingTell) {
+        createQuestionForDay(curLocalDay, cachedEpoch);
+        qPendingIcon = true;
+        refreshHeader();
+    }
+
     // ---- NWS weather alerts (not Groq; free NWS endpoint) -------------------
     maybeFetchWeather(nowMs);
 
     // ---- one-time alert notice / hourly clock chime -------------------------
-    bool overlayNow = settingsOpen || editorOpen || historyOpen;
+    bool overlayNow = settingsOpen || editorOpen || historyOpen || questionOpen;
     if (!overlayNow) {
         maybeAnnounceAlert(nowMs);
         if (!announceActive && newHour && settings.clockChime) {
@@ -1477,11 +1703,28 @@ void loop() {
             renderMain();
         }
     }
+    // ---- pending question popup (auto-shows once per day; "/" icon reopens) --
+    if (!questionOpen && !q.shown && q.q[0] != '\0' && q.answer < 0 &&
+        curLocalDay != 0 && q.dayKey == curLocalDay && !settingsOpen &&
+        !editorOpen && !historyOpen) {
+        openQuestionScreen(nowMs);
+        delay(8);
+        return;
+    }
+    if (questionOpen) {
+        if (nowMs >= questionUntil) {
+            closeQuestionScreen();
+        } else {
+            setBacklight(255);
+            delay(8);
+            return;
+        }
+    }
     updateNextThoughtText(nowMs);
 
     // ---- Mode 5 screensaver (auto-advance every 2-20 minutes) ---------------
     if (currentMode == MODE_SCREEN && !settingsOpen && !editorOpen &&
-        !historyOpen) {
+        !historyOpen && !questionOpen) {
         if (nowMs >= saverNextAdvanceAt) {
             int s = pickSaver(false, lastMode5Saver);
             lastMode5Saver = s;
@@ -1509,8 +1752,8 @@ void loop() {
 
     // ---- think --------------------------------------------------------------
     if ((nowMs >= nextThoughtAt || forceThink) && !displayTypingActive() &&
-        !settingsOpen && !editorOpen && !historyOpen && !announceActive &&
-        (!settings.pauseGroq || forceThink)) {
+        !settingsOpen && !editorOpen && !historyOpen && !questionOpen &&
+        !announceActive && (!settings.pauseGroq || forceThink)) {
         bool forced = forceThink;
         forceThink = false;
         doThought(nowMs, timeValid, cachedEpoch, forced);

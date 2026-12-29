@@ -62,6 +62,17 @@
 #define HDR_ALERT_X 188
 #define HDR_ALERT_W 26
 
+// Question-of-the-day card
+#define Q_BTN_X 10
+#define Q_BTN_W 300
+#define Q_BTN_H 34
+#define Q_A_Y 126
+#define Q_B_Y 164
+#define Q_LATER_X 100
+#define Q_LATER_Y 202
+#define Q_LATER_W 120
+#define Q_LATER_H 24
+
 // Settings rows
 #define SET_ROW_X    10
 #define SET_ROW_W    300

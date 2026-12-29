@@ -532,7 +532,7 @@ static void drawGear(int cx, int cy, uint16_t c) {
 
 void displayDrawHeader(int mode, bool settingsActive, int settingsPage,
                        uint16_t used, uint16_t budget, bool demoMode,
-                       bool sleeping, bool alertActive) {
+                       bool sleeping, bool alertActive, bool questionPending) {
     gfx->fillRect(0, 0, SCREEN_W, HEADER_H, bgColor);
     gfx->drawFastHLine(0, HEADER_H - 1, SCREEN_W, HDR_LINE);
 
@@ -548,6 +548,12 @@ void displayDrawHeader(int mode, bool settingsActive, int settingsPage,
         gfx->drawFastHLine(102, midY - 5, 12, HDR_ICON);
         gfx->drawFastHLine(102, midY, 12, HDR_ICON);
         gfx->drawFastHLine(102, midY + 5, 12, HDR_ICON);
+        if (questionPending) {
+            gfx->setTextSize(2);
+            gfx->setTextColor(RGB565(255, 200, 90));
+            gfx->setCursor(130, 6);
+            gfx->print("?");
+        }
     }
 
     char label[20];
@@ -2162,6 +2168,45 @@ static void drawNoticeWrapped(const String& text, int yStart, uint8_t size,
         y += lineHpx;
         line++;
     }
+}
+
+static void drawQuestionOption(int y, const char* letter, const String& opt) {
+    gfx->fillRoundRect(Q_BTN_X, y, Q_BTN_W, Q_BTN_H, 6, BTN_BG);
+    gfx->drawRoundRect(Q_BTN_X, y, Q_BTN_W, Q_BTN_H, 6, BTN_BORDER);
+    String label = String(letter) + "  " + opt;
+    uint8_t ts = label.length() <= 23 ? 2 : 1;
+    gfx->setTextSize(ts);
+    gfx->setTextColor(BTN_TEXT);
+    int ty = y + (Q_BTN_H - 8 * ts) / 2;
+    gfx->setCursor(Q_BTN_X + 10, ty);
+    gfx->print(label);
+    gfx->setTextSize(2);
+}
+
+void displayShowQuestion(const String& question, const String& optA,
+                         const String& optB) {
+    displayStop();
+    gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
+    const char* lab = "QUESTION OF THE DAY";
+    gfx->setTextSize(1);
+    gfx->setTextColor(HDR_ACTIVE);
+    int lw = (int)strlen(lab) * 6;
+    gfx->setCursor((SCREEN_W - lw) / 2, 32);
+    gfx->print(lab);
+    drawNoticeWrapped(question, 46, 2, 24, 4, 20,
+                      textColorForMood("calm"));
+    drawQuestionOption(Q_A_Y, "A", optA);
+    drawQuestionOption(Q_B_Y, "B", optB);
+    gfx->fillRoundRect(Q_LATER_X, Q_LATER_Y, Q_LATER_W, Q_LATER_H, 5, BTN_BG);
+    gfx->drawRoundRect(Q_LATER_X, Q_LATER_Y, Q_LATER_W, Q_LATER_H, 5,
+                       BTN_BORDER);
+    const char* later = "LATER";
+    gfx->setTextSize(1);
+    gfx->setTextColor(HDR_ICON);
+    int lw2 = (int)strlen(later) * 6;
+    gfx->setCursor(Q_LATER_X + (Q_LATER_W - lw2) / 2, Q_LATER_Y + 8);
+    gfx->print(later);
+    gfx->setTextSize(2);
 }
 
 void displayShowNotice(const String& headline, const String& body,

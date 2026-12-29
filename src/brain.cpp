@@ -91,7 +91,7 @@ static String humanDuration(uint32_t sec) {
 String buildPrompt(const Settings& s, const Memory& m, const String& category,
                    time_t now, bool timeValid, uint32_t uptimeMs, bool firstOfBoot,
                    int rssi, uint32_t freeHeap, bool wifiConnected,
-                   const String& weatherLine) {
+                   const String& weatherLine, const String& questionLine) {
     String p;
     p.reserve(2800);
 
@@ -176,6 +176,9 @@ String buildPrompt(const Settings& s, const Memory& m, const String& category,
         if (weatherLine.length() > 0) {
             p += weatherLine + "\n";
         }
+    }
+    if (questionLine.length() > 0) {
+        p += questionLine + "\n";
     }
     if (wifiConnected && rssi < 0) {
         p += "A faint wireless signal reaches you from somewhere (" + String(rssi) + " dBm).\n";
@@ -567,14 +570,14 @@ static BrainReply callGroq(const Settings& s, const String& prompt) {
 BrainReply think(const Settings& s, const Memory& m, const String& category,
                  time_t now, bool timeValid, uint32_t uptimeMs, bool firstOfBoot,
                  int rssi, uint32_t freeHeap, bool wifiConnected,
-                 const String& weatherLine) {
+                 const String& weatherLine, const String& questionLine) {
     if (s.demoMode) {
         return mockThink(m, category);
     }
 
     String prompt = buildPrompt(s, m, category, now, timeValid, uptimeMs,
                                 firstOfBoot, rssi, freeHeap, wifiConnected,
-                                weatherLine);
+                                weatherLine, questionLine);
     BrainReply r = callGroq(s, prompt);
     if (!r.ok) return r;
 

@@ -33,7 +33,7 @@ void displayShowSetup(const String& ssid, const String& ip, bool invertOn);
 // Main app chrome
 void displayDrawHeader(int mode, bool settingsActive, int settingsPage,
                        uint16_t used, uint16_t budget, bool demoMode,
-                       bool sleeping, bool alertActive);
+                       bool sleeping, bool alertActive, bool questionPending);
 void displayClearContent();
 void displayStop();
 void displayClearAll(int mode);
@@ -53,6 +53,8 @@ void displayDrawHistory(const String& text, const String& mood,
 void displayShowNotice(const String& headline, const String& body,
                        const String& sub1, const String& sub2,
                        const String& sub3, uint16_t accent, bool alerting);
+void displayShowQuestion(const String& question, const String& optA,
+                         const String& optB);
 void displaySetNextThoughtText(const String& text);
 
 // Thought views (draw inside the content area, below the header)
