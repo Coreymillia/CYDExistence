@@ -540,19 +540,26 @@ void displayDrawHeader(int mode, bool settingsActive, int settingsPage,
     uint16_t fwdC = settingsActive ? HDR_LINE : HDR_ICON;
     int midY = HEADER_H / 2;
 
-    gfx->fillTriangle(16, midY, 28, midY - 7, 28, midY + 7, backC);
-    gfx->fillTriangle(80, midY, 68, midY - 7, 68, midY + 7, fwdC);
+    gfx->fillTriangle(12, midY, 24, midY - 7, 24, midY + 7, backC);
+    gfx->fillTriangle(68, midY, 56, midY - 7, 56, midY + 7, fwdC);
 
-    // history icon (three lines) shown on the main views, not in settings
+    // main-view icons: history, question, chat (hidden in settings)
     if (!settingsActive) {
-        gfx->drawFastHLine(102, midY - 5, 12, HDR_ICON);
-        gfx->drawFastHLine(102, midY, 12, HDR_ICON);
-        gfx->drawFastHLine(102, midY + 5, 12, HDR_ICON);
+        gfx->drawFastHLine(86, midY - 5, 12, HDR_ICON);
+        gfx->drawFastHLine(86, midY, 12, HDR_ICON);
+        gfx->drawFastHLine(86, midY + 5, 12, HDR_ICON);
         if (questionPending) {
             gfx->setTextSize(2);
             gfx->setTextColor(RGB565(255, 200, 90));
-            gfx->setCursor(130, 6);
+            gfx->setCursor(109, 6);
             gfx->print("?");
+        }
+        if (!sleeping) {
+            // chat bubble icon
+            gfx->fillRoundRect(130, 8, 14, 10, 3, HDR_ICON);
+            gfx->fillTriangle(132, 16, 132, 21, 138, 18, HDR_ICON);
+            gfx->fillCircle(134, 13, 1, bgColor);
+            gfx->fillCircle(139, 13, 1, bgColor);
         }
     }
 
@@ -2206,6 +2213,188 @@ void displayShowQuestion(const String& question, const String& optA,
     int lw2 = (int)strlen(later) * 6;
     gfx->setCursor(Q_LATER_X + (Q_LATER_W - lw2) / 2, Q_LATER_Y + 8);
     gfx->print(later);
+    gfx->setTextSize(2);
+}
+
+// ---- chat UI ---------------------------------------------------------------
+static void chatKeyRect(int row, int col, int& x, int& y, int& w, int& h) {
+    h = CHAT_KEY_H;
+    y = CHAT_KB_Y + row * (CHAT_KEY_H + CHAT_ROW_GAP);
+    if (row == 0) {
+        w = 29;
+        x = 6 + col * 31;
+    } else if (row == 1 || row == 2) {
+        w = 32;
+        x = 8 + col * 34;
+    } else {
+        static const int xs[5] = {4, 52, 88, 234, 270};
+        static const int ws[5] = {46, 34, 144, 34, 46};
+        x = xs[col];
+        w = ws[col];
+    }
+}
+
+static int chatRowCols(int row) {
+    if (row == 0) return 10;
+    if (row == 3) return 5;
+    return 9;
+}
+
+static String chatKeyToken(int row, int col, bool shift, bool sym) {
+    if (row == 0) {
+        const char* src = sym ? "1234567890" : "QWERTYUIOP";
+        char c = src[col];
+        if (!sym && !shift && c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        return String(c);
+    }
+    if (row == 1) {
+        const char* src = sym ? "-_+=/:;()" : "ASDFGHJKL";
+        char c = src[col];
+        if (!sym && !shift && c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        return String(c);
+    }
+    if (row == 2) {
+        if (col == 0) return "SHIFT";
+        if (col == 8) return "DEL";
+        const char* src = sym ? "!?@#$%&" : "ZXCVBNM";
+        char c = src[col - 1];
+        if (!sym && !shift && c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        return String(c);
+    }
+    switch (col) {
+        case 0: return "SYM";
+        case 1: return ",";
+        case 2: return "SPACE";
+        case 3: return ".";
+        default: return "SEND";
+    }
+}
+
+String displayChatKeyAt(int x, int y, bool shift, bool sym) {
+    for (int row = 0; row < 4; row++) {
+        int cols = chatRowCols(row);
+        for (int col = 0; col < cols; col++) {
+            int kx, ky, kw, kh;
+            chatKeyRect(row, col, kx, ky, kw, kh);
+            if (x >= kx && x < kx + kw && y >= ky && y < ky + kh)
+                return chatKeyToken(row, col, shift, sym);
+        }
+    }
+    return "";
+}
+
+static void drawChatWrapped(const String& text, int x, int y, int maxChars,
+                            int maxLines, int lineHpx, uint16_t color) {
+    if (text.length() == 0) return;
+    gfx->setTextSize(1);
+    gfx->setTextColor(color);
+    int len = text.length();
+    int pos = 0, line = 0, curY = y;
+    while (pos < len && line < maxLines) {
+        int take = len - pos;
+        if (take > maxChars) take = maxChars;
+        if (pos + take < len) {
+            int sp = -1;
+            for (int k = take - 1; k > 0; k--) {
+                if (text.charAt(pos + k) == ' ') {
+                    sp = k;
+                    break;
+                }
+            }
+            if (sp > 0) take = sp;
+        }
+        String seg = text.substring(pos, pos + take);
+        seg.trim();
+        if (seg.length() > 0) {
+            gfx->setCursor(x, curY);
+            gfx->print(seg);
+        }
+        pos += take;
+        while (pos < len && text.charAt(pos) == ' ') pos++;
+        curY += lineHpx;
+        line++;
+    }
+}
+
+static void drawChatKey(int row, int col, bool shift, bool sym) {
+    int x, y, w, h;
+    chatKeyRect(row, col, x, y, w, h);
+    String tok = chatKeyToken(row, col, shift, sym);
+    String lab;
+    if (tok == "SHIFT") lab = "SHIFT";
+    else if (tok == "SYM") lab = sym ? "abc" : "#+=";
+    else if (tok == "DEL") lab = "DEL";
+    else if (tok == "SPACE") lab = "SPACE";
+    else if (tok == "SEND") lab = "SEND";
+    else {
+        lab = tok;
+        if (!sym && lab.length() == 1 && lab[0] >= 'a' && lab[0] <= 'z')
+            lab.setCharAt(0, (char)(lab[0] - 'a' + 'A'));
+    }
+    bool active = (tok == "SHIFT" && shift) || (tok == "SYM" && sym) ||
+                  (tok == "SEND");
+    gfx->fillRoundRect(x, y, w, h, 4, BTN_BG);
+    gfx->drawRoundRect(x, y, w, h, 4, active ? HDR_ACTIVE : BTN_BORDER);
+    uint8_t ts = lab.length() <= 1 ? 2 : 1;
+    int tw = (int)lab.length() * 6 * ts;
+    int th = 8 * ts;
+    gfx->setTextSize(ts);
+    gfx->setTextColor(tok == "SEND" ? HDR_ACTIVE : BTN_TEXT);
+    gfx->setCursor(x + (w - tw) / 2, y + (h - th) / 2);
+    gfx->print(lab);
+    gfx->setTextSize(2);
+}
+
+void displayDrawChat(const String& input, const String& reply,
+                     const String& status, bool waiting, bool shift, bool sym) {
+    displayStop();
+    gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
+    gfx->setTextSize(1);
+    gfx->setTextColor(HDR_ACTIVE);
+    gfx->setCursor(8, 30);
+    gfx->print("CHAT");
+
+    String show;
+    uint16_t col;
+    if (waiting) {
+        show = "thinking...";
+        col = HDR_ACTIVE;
+    } else if (status.length()) {
+        show = status;
+        col = RGB565(255, 200, 90);
+    } else if (reply.length()) {
+        show = reply;
+        col = HDR_ICON;
+    } else {
+        show = "Type a message below.";
+        col = BTN_BORDER;
+    }
+    drawChatWrapped(show, 8, 40, 50, 4, 10, col);
+
+    gfx->fillRoundRect(CHAT_INPUT_X, CHAT_INPUT_Y, CHAT_INPUT_W, CHAT_INPUT_H, 5,
+                       RGB565(16, 22, 28));
+    gfx->drawRoundRect(CHAT_INPUT_X, CHAT_INPUT_Y, CHAT_INPUT_W, CHAT_INPUT_H, 5,
+                       BTN_BORDER);
+    String tail = input;
+    const int maxShow = 22;
+    if ((int)tail.length() > maxShow)
+        tail = tail.substring(tail.length() - maxShow);
+    gfx->setTextSize(2);
+    gfx->setTextColor(0xFFFF);
+    gfx->setCursor(CHAT_INPUT_X + 8, CHAT_INPUT_Y + 6);
+    gfx->print("> ");
+    gfx->print(tail);
+    int tw = ((int)tail.length() + 2) * 12;
+    if (tw < CHAT_INPUT_W - 24) {
+        gfx->fillRect(CHAT_INPUT_X + 8 + tw + 1, CHAT_INPUT_Y + 6, 2, 16,
+                      HDR_ACTIVE);
+    }
+
+    for (int row = 0; row < 4; row++) {
+        int cols = chatRowCols(row);
+        for (int col = 0; col < cols; col++)
+            drawChatKey(row, col, shift, sym);
+    }
     gfx->setTextSize(2);
 }
 

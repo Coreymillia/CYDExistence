@@ -55,6 +55,9 @@ void displayShowNotice(const String& headline, const String& body,
                        const String& sub3, uint16_t accent, bool alerting);
 void displayShowQuestion(const String& question, const String& optA,
                          const String& optB);
+void displayDrawChat(const String& input, const String& reply,
+                     const String& status, bool waiting, bool shift, bool sym);
+String displayChatKeyAt(int x, int y, bool shift, bool sym);
 void displaySetNextThoughtText(const String& text);
 
 // Thought views (draw inside the content area, below the header)

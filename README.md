@@ -85,6 +85,10 @@ The top bar is always present during normal operation:
   thoughts, stored in internal flash — no SD card needed). Inside the log:
   ◀ older, ▶ newer, X closes; each entry shows its local time, mood and full
   thought.
+- **Question `?`** appears when today's A/B question is still unanswered;
+  tap to open it.
+- **Chat bubble** opens the chat screen with the on-screen QWERTY keyboard
+  (hidden while sleeping).
 - Centre shows a compact **M1**…**M5** mode tag, or **S1/6**…**S6/6** in
   settings.
 - **Request counter** right of centre shows just the number of requests used
@@ -179,6 +183,25 @@ next Groq thought receives the question + chosen option as optional context so
 the character can react to it in passing. Unanswered questions are quietly
 replaced when the next local day creates a new question (no penalty), and
 question state persists in NVS across reboots.
+
+### Chat with it (chat bubble icon)
+The chat bubble in the header (awake only) opens a chat screen with a
+4-row on-screen QWERTY keyboard (letters, SHIFT, symbols page, space, DEL,
+SEND):
+
+- A separate conversational prompt lets it actually reply to the person,
+  staying in character (curious / dry / observant, plain ASCII, 1–2 short
+  sentences, under 35 words) while seeing your recent private thoughts and
+  mood for flavor.
+- The last 4 exchanges (8 messages) persist in NVS; reopening chat shows the
+  last reply. The most recent exchange is also added to private-thought
+  prompts so it remembers conversations.
+- Each SEND uses **one request from the same daily quota** and updates the
+  header count; PAUSE GROQ, offline WiFi, or daily cap block sending with a
+  status message. Input is kept if a send fails so it can be retried.
+- Back arrow or tapping the chat bubble closes chat; gear closes chat and
+  opens Settings. Chat pauses scheduled thoughts, chimes, alerts, savers, and
+  the sleep window closes chat.
 
 ### Mode 5 — Screensaver gallery
 A pure screensaver mode using the content area below the header (320×212),

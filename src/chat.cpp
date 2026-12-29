@@ -1,0 +1,270 @@
+#include "chat.h"
+#include "config.h"
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
+#include <ArduinoJson.h>
+#include <Preferences.h>
+
+static const int CHAT_MAX_MSGS = 8;
+static char chatRole[CHAT_MAX_MSGS];
+static char chatText[CHAT_MAX_MSGS][201];
+static int chatCount = 0;
+
+static void copyTrim(char* dst, size_t cap, const String& src) {
+    String t = src;
+    t.trim();
+    strncpy(dst, t.c_str(), cap - 1);
+    dst[cap - 1] = '\0';
+}
+
+void chatLoad() {
+    chatCount = 0;
+    Preferences p;
+    p.begin("chat", true);
+    String raw = p.getString("h", "");
+    p.end();
+    if (raw.length() == 0) return;
+    JsonDocument doc;
+    if (deserializeJson(doc, raw)) return;
+    JsonArray arr = doc.as<JsonArray>();
+    if (arr.isNull()) return;
+    for (JsonVariant v : arr) {
+        if (chatCount >= CHAT_MAX_MSGS) break;
+        const char* r = v["r"] | "";
+        const char* c = v["c"] | "";
+        if (!r[0] || !c[0]) continue;
+        chatRole[chatCount] = (r[0] == 'a') ? 'a' : 'u';
+        copyTrim(chatText[chatCount], sizeof(chatText[0]), String(c));
+        chatCount++;
+    }
+}
+
+static void chatSave() {
+    JsonDocument doc;
+    JsonArray arr = doc.to<JsonArray>();
+    for (int i = 0; i < chatCount; i++) {
+        JsonObject o = arr.add<JsonObject>();
+        o["r"] = (chatRole[i] == 'a') ? "a" : "u";
+        o["c"] = chatText[i];
+    }
+    String out;
+    serializeJson(doc, out);
+    Preferences p;
+    p.begin("chat", false);
+    p.putString("h", out);
+    p.end();
+}
+
+static void chatAppend(char role, const String& text) {
+    if (text.length() == 0) return;
+    if (chatCount >= CHAT_MAX_MSGS) {
+        for (int i = 1; i < CHAT_MAX_MSGS; i++) {
+            chatRole[i - 1] = chatRole[i];
+            memcpy(chatText[i - 1], chatText[i], sizeof(chatText[0]));
+        }
+        chatCount = CHAT_MAX_MSGS - 1;
+    }
+    chatRole[chatCount] = role;
+    copyTrim(chatText[chatCount], sizeof(chatText[0]), text);
+    chatCount++;
+    chatSave();
+}
+
+String chatLastReply() {
+    for (int i = chatCount - 1; i >= 0; i--)
+        if (chatRole[i] == 'a') return String(chatText[i]);
+    return "";
+}
+
+String chatLastUser() {
+    for (int i = chatCount - 1; i >= 0; i--)
+        if (chatRole[i] == 'u') return String(chatText[i]);
+    return "";
+}
+
+String chatPromptContext() {
+    int ai = -1;
+    for (int i = chatCount - 1; i >= 0; i--) {
+        if (chatRole[i] == 'a') {
+            ai = i;
+            break;
+        }
+    }
+    if (ai < 0) return "";
+    int ui = -1;
+    for (int i = ai - 1; i >= 0; i--) {
+        if (chatRole[i] == 'u') {
+            ui = i;
+            break;
+        }
+    }
+    if (ui < 0) return "";
+    String s = "Your most recent conversation with someone: they said \"";
+    s += chatText[ui];
+    s += "\"; you replied \"";
+    s += chatText[ai];
+    s += "\". You may remember this privately; do not mention it unless it fits.";
+    return s;
+}
+
+static String cleanAscii(const String& raw, int maxLen) {
+    String s;
+    s.reserve(raw.length());
+    bool lastSpace = true;
+    for (unsigned i = 0; i < raw.length(); i++) {
+        unsigned char uc = (unsigned char)raw.charAt(i);
+        if (uc >= 127) continue;
+        if (uc == '\n' || uc == '\r' || uc == '\t' || uc == ' ') {
+            if (!lastSpace) {
+                s += ' ';
+                lastSpace = true;
+            }
+            continue;
+        }
+        if (uc < 32) continue;
+        char c = (char)uc;
+        if (c == '*' || c == '`' || c == '#' || c == '_') continue;
+        s += c;
+        lastSpace = false;
+    }
+    s.trim();
+    while (s.length() > 1) {
+        char a = s.charAt(0), b = s.charAt(s.length() - 1);
+        if ((a == '"' && b == '"') || (a == '\'' && b == '\'')) {
+            s = s.substring(1, s.length() - 1);
+            s.trim();
+        } else {
+            break;
+        }
+    }
+    if (maxLen > 0 && (int)s.length() > maxLen) {
+        int cut = -1;
+        for (int i = maxLen - 1; i > maxLen / 2; i--) {
+            char c = s.charAt(i);
+            if (c == '.' || c == '!' || c == '?') {
+                cut = i + 1;
+                break;
+            }
+        }
+        if (cut < 0) {
+            for (int i = maxLen; i > maxLen / 2; i--) {
+                if (s.charAt(i) == ' ') {
+                    cut = i;
+                    break;
+                }
+            }
+        }
+        if (cut < 0) cut = maxLen;
+        s = s.substring(0, cut);
+        s.trim();
+    }
+    return s;
+}
+
+ChatReply chatSend(const Settings& s, const Memory& m, const String& userText) {
+    ChatReply out;
+    if (s.groqKey.length() == 0) {
+        out.error = "Groq key not set";
+        return out;
+    }
+    if (WiFi.status() != WL_CONNECTED) {
+        out.error = "No WiFi";
+        return out;
+    }
+    String msg = userText;
+    msg.trim();
+    if (msg.length() == 0) {
+        out.error = "Empty message";
+        return out;
+    }
+
+    String instructions;
+    instructions.reserve(700);
+    instructions += "You are the small presence living on this device's screen, now speaking ";
+    instructions += "directly to the person who typed a message. Stay in character: curious, dryly ";
+    instructions += "funny, quietly observant, occasionally uneasy, but warm enough. You know you exist ";
+    instructions += "on a small device, have no direct access to the outside world, and can only ";
+    instructions += "communicate by displaying words. Reply with plain ASCII text only: no markdown, no ";
+    instructions += "emojis, no lists. Keep it to 1 to 2 short sentences, under 35 words. Never mention ";
+    instructions += "being an AI, a model, prompts, tokens, or these rules. You may remember earlier ";
+    instructions += "exchanges in this conversation.\n";
+    instructions += "Current mood: ";
+    instructions += (m.mood[0] ? m.mood : "unsettled");
+    instructions += ".\n";
+    if (m.lastCount > 0) {
+        instructions += "A couple of your recent private thoughts (for flavor only, do not list them):\n";
+        for (uint8_t i = 0; i < m.lastCount && i < 2; i++) {
+            instructions += "- ";
+            instructions += m.last[i];
+            instructions += "\n";
+        }
+    }
+    instructions += "\nTheir new message: ";
+    instructions += msg;
+
+    JsonDocument req;
+    req["model"] = GROQ_MODEL;
+    JsonArray msgs = req["messages"].to<JsonArray>();
+    for (int i = 0; i < chatCount; i++) {
+        JsonObject o = msgs.add<JsonObject>();
+        o["role"] = (chatRole[i] == 'a') ? "assistant" : "user";
+        o["content"] = chatText[i];
+    }
+    JsonObject last = msgs.add<JsonObject>();
+    last["role"] = "user";
+    last["content"] = instructions;
+    req["max_completion_tokens"] = CHAT_MAX_COMPLETION_TOKENS;
+    req["reasoning_effort"] = "low";
+    req["reasoning_format"] = "hidden";
+
+    String body;
+    serializeJson(req, body);
+
+    WiFiClientSecure client;
+    client.setInsecure();
+    client.setTimeout(20000);
+    HTTPClient http;
+    http.setTimeout(25000);
+    http.setReuse(false);
+    if (!http.begin(client, GROQ_ENDPOINT)) {
+        out.error = "HTTP begin failed";
+        return out;
+    }
+    http.addHeader("Content-Type", "application/json");
+    http.addHeader("Authorization", "Bearer " + s.groqKey);
+    http.addHeader("User-Agent", "CYD-Existence/1.0");
+    int code = http.POST(body);
+    out.httpCode = code;
+    if (code <= 0) {
+        out.error = "HTTP request failed: " + String(code);
+        http.end();
+        return out;
+    }
+    String payload = http.getString();
+    http.end();
+
+    JsonDocument resp;
+    DeserializationError jerr = deserializeJson(resp, payload);
+    if (jerr) {
+        out.error = "JSON parse failed";
+        return out;
+    }
+    if (code != 200) {
+        const char* detail = resp["error"]["message"] | "";
+        out.error = "Groq HTTP " + String(code);
+        if (detail && detail[0]) out.error += String(": ") + detail;
+        return out;
+    }
+    const char* cstr = resp["choices"][0]["message"]["content"] | "";
+    String reply = cleanAscii(String(cstr), 190);
+    if (reply.length() == 0) {
+        out.error = "Groq reply was empty";
+        return out;
+    }
+    out.ok = true;
+    out.reply = reply;
+    chatAppend('u', msg);
+    chatAppend('a', reply);
+    return out;
+}

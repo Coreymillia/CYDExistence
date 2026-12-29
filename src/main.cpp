@@ -13,6 +13,7 @@
 #include "weather.h"
 #include "history.h"
 #include "screensaver.h"
+#include "chat.h"
 
 static Settings settings;
 static Memory mem;
@@ -109,6 +110,15 @@ static QuestionState q;
 static bool qPendingIcon = false;
 static bool questionOpen = false;
 static uint32_t questionUntil = 0;
+
+// ---- chat state ------------------------------------------------------------
+static bool chatOpen = false;
+static bool chatWaiting = false;
+static String chatInput;
+static String chatReply;
+static String chatStatus;
+static bool chatShift = false;
+static bool chatSym = false;
 
 static void refreshWeatherPanel() {
     if (!settings.hasGps()) {
@@ -474,7 +484,7 @@ static void renderHistory() {
 }
 
 static void renderMain() {
-    if (editorOpen || historyOpen || questionOpen) return;
+    if (editorOpen || historyOpen || questionOpen || chatOpen) return;
     if (settingsOpen) {
         refreshHeader();
         String tzLabel =
@@ -637,6 +647,121 @@ static void answerQuestion(int choice, uint32_t nowMs) {
     Serial.printf("[question] answered %s: %s\n", label, opt);
 }
 
+// ---- chat helpers ----------------------------------------------------------
+static void redrawChat() {
+    if (!chatOpen) return;
+    displayDrawChat(chatInput, chatReply, chatStatus, chatWaiting, chatShift,
+                    chatSym);
+}
+
+static void openChat() {
+    if (asleep) return;
+    displayStop();
+    stopSaver();
+    chatOpen = true;
+    chatWaiting = false;
+    chatStatus = "";
+    chatInput = "";
+    chatReply = chatLastReply();
+    chatShift = false;
+    chatSym = false;
+    displayDrawChat(chatInput, chatReply, chatStatus, chatWaiting, chatShift,
+                    chatSym);
+    setBacklight(255);
+    Serial.println("[chat] open");
+}
+
+static void closeChat() {
+    chatOpen = false;
+    chatWaiting = false;
+    chatInput = "";
+    chatStatus = "";
+    renderMain();
+}
+
+static void sendChat() {
+    if (chatWaiting) return;
+    String msg = chatInput;
+    msg.trim();
+    if (msg.length() == 0) return;
+    if (settings.pauseGroq) {
+        chatStatus = "Groq is paused";
+        redrawChat();
+        return;
+    }
+    if (WiFi.status() != WL_CONNECTED) {
+        chatStatus = "No WiFi";
+        redrawChat();
+        return;
+    }
+    time_t ep = time(nullptr);
+    if (ep > 1700000000) {
+        uint32_t dk = utcDayKey(ep);
+        if (dk != mem.dayKey) {
+            mem.dayKey = dk;
+            mem.dayCount = 0;
+            memorySave(mem);
+        }
+    }
+    if (mem.dayCount >= settings.dailyBudget) {
+        chatStatus = "Daily limit reached";
+        redrawChat();
+        return;
+    }
+    mem.dayCount++;
+    memorySave(mem);
+    refreshHeader();
+    chatWaiting = true;
+    chatStatus = "";
+    redrawChat();
+    ChatReply r = chatSend(settings, mem, msg);
+    chatWaiting = false;
+    if (r.ok) {
+        chatInput = "";
+        chatReply = r.reply;
+        chatStatus = "";
+        chatShift = false;
+        chatSym = false;
+    } else {
+        chatStatus = r.error.length() ? r.error : String("Chat failed");
+    }
+    redrawChat();
+    Serial.printf("[chat] %s\n", r.ok ? r.reply.c_str() : r.error.c_str());
+}
+
+static void handleChatKey(const String& key) {
+    if (key == "SHIFT") {
+        chatShift = !chatShift;
+        redrawChat();
+        return;
+    }
+    if (key == "SYM") {
+        chatSym = !chatSym;
+        chatShift = false;
+        redrawChat();
+        return;
+    }
+    if (key == "DEL") {
+        if (chatInput.length() > 0)
+            chatInput.remove(chatInput.length() - 1);
+        redrawChat();
+        return;
+    }
+    if (key == "SEND") {
+        sendChat();
+        return;
+    }
+    if (key == "SPACE") {
+        if (chatInput.length() < CHAT_MAX_INPUT) chatInput += ' ';
+        redrawChat();
+        return;
+    }
+    if (key.length() == 1) {
+        if (chatInput.length() < CHAT_MAX_INPUT) chatInput += key;
+        redrawChat();
+    }
+}
+
 static void applyPortalResult() {
     displaySetInvert(settings.invertDisplay);
     displaySetColorSwap(settings.colorSwap);
@@ -767,6 +892,27 @@ static bool handleUiTap(int x, int y) {
         return true;
     }
 
+    if (chatOpen) {
+        if (y >= 0 && y < HEADER_H) {
+            if (x >= 0 && x < HDR_BACK_W) {
+                closeChat();
+            } else if (x >= 126 && x < 148) {
+                closeChat();
+            } else if (x >= HDR_SET_X) {
+                chatOpen = false;
+                chatWaiting = false;
+                displayStop();
+                settingsOpen = true;
+                settingsPage = 0;
+                renderMain();
+            }
+            return true;
+        }
+        String key = displayChatKeyAt(x, y, chatShift, chatSym);
+        if (key.length()) handleChatKey(key);
+        return true;
+    }
+
     if (y >= 0 && y < HEADER_H) {
         if (x >= 0 && x < HDR_BACK_W) {
             if (settingsOpen) {
@@ -778,13 +924,16 @@ static bool handleUiTap(int x, int y) {
             }
         } else if (x >= HDR_BACK_W && x < HDR_BACK_W + HDR_FWD_W) {
             if (!settingsOpen) changeMode(+1);
-        } else if (!settingsOpen && x >= 96 && x < 124) {
+        } else if (!settingsOpen && x >= 80 && x < 104) {
             displayStop();
             historyOpen = true;
             historyIndex = 0;
             renderHistory();
-        } else if (!settingsOpen && qPendingIcon && x >= 124 && x < 148) {
+        } else if (!settingsOpen && qPendingIcon && x >= 104 && x < 126) {
             openQuestionScreen(millis());
+            return true;
+        } else if (!settingsOpen && x >= 126 && x < 148) {
+            if (!asleep) openChat();
             return true;
         } else if (weatherValid && weatherHasAlerts && x >= HDR_ALERT_X - 2 &&
                    x < HDR_ALERT_X + HDR_ALERT_W + 2) {
@@ -1119,6 +1268,11 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
     time_t t = tValid ? epoch : (time_t)0;
     uint32_t uptime = nowMs - bootMs;
     String qline = questionPromptLine();
+    String chatCtx = chatPromptContext();
+    if (chatCtx.length()) {
+        if (qline.length()) qline += " ";
+        qline += chatCtx;
+    }
 
     BrainReply r = think(settings, mem, category, t, tValid, uptime,
                          firstThoughtThisBoot, rssi, ESP.getFreeHeap(),
@@ -1265,10 +1419,16 @@ static void printPrompt() {
     Memory tmp = mem;
     String cat = pickCategory(tmp);
     int rssi = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0;
+    String extra = questionPromptLine();
+    String chatCtx = chatPromptContext();
+    if (chatCtx.length()) {
+        if (extra.length()) extra += " ";
+        extra += chatCtx;
+    }
     String p = buildPrompt(settings, mem, cat, tv ? ep : (time_t)0, tv,
                            millis() - bootMs, firstThoughtThisBoot, rssi,
                            ESP.getFreeHeap(), WiFi.status() == WL_CONNECTED,
-                           weatherLine, questionPromptLine());
+                           weatherLine, extra);
     Serial.println("---- prompt preview ----");
     Serial.println(p);
     Serial.println("---- end prompt ----");
@@ -1314,6 +1474,7 @@ static void handleSerialLine(String line) {
         editorOpen = false;
         historyOpen = false;
         questionOpen = false;
+        chatOpen = false;
         bool res = portalRun(settings);
         applyPortalResult();
         asleep = false;
@@ -1377,6 +1538,7 @@ void setup() {
     historyLoad();
     loadAlertState();
     loadQuestionState();
+    chatLoad();
     Serial.printf("boot #%u, total thoughts: %u, history: %d\n", mem.bootCount,
                   mem.totalThoughts, historyCount());
 
@@ -1456,6 +1618,7 @@ void loop() {
         editorOpen = false;
         historyOpen = false;
         questionOpen = false;
+        chatOpen = false;
         portalRun(settings);
         applyPortalResult();
         settingsOpen = false;
@@ -1541,6 +1704,7 @@ void loop() {
 
     if (!activeAwake) {
         if (questionOpen) questionOpen = false;
+        if (chatOpen) chatOpen = false;
         bool overlay = settingsOpen || editorOpen || historyOpen;
         if (!asleep) {
             asleep = true;
@@ -1684,7 +1848,8 @@ void loop() {
     maybeFetchWeather(nowMs);
 
     // ---- one-time alert notice / hourly clock chime -------------------------
-    bool overlayNow = settingsOpen || editorOpen || historyOpen || questionOpen;
+    bool overlayNow =
+        settingsOpen || editorOpen || historyOpen || questionOpen || chatOpen;
     if (!overlayNow) {
         maybeAnnounceAlert(nowMs);
         if (!announceActive && newHour && settings.clockChime) {
@@ -1706,7 +1871,7 @@ void loop() {
     // ---- pending question popup (auto-shows once per day; "/" icon reopens) --
     if (!questionOpen && !q.shown && q.q[0] != '\0' && q.answer < 0 &&
         curLocalDay != 0 && q.dayKey == curLocalDay && !settingsOpen &&
-        !editorOpen && !historyOpen) {
+        !editorOpen && !historyOpen && !chatOpen) {
         openQuestionScreen(nowMs);
         delay(8);
         return;
@@ -1720,11 +1885,16 @@ void loop() {
             return;
         }
     }
+    if (chatOpen) {
+        setBacklight(255);
+        delay(8);
+        return;
+    }
     updateNextThoughtText(nowMs);
 
     // ---- Mode 5 screensaver (auto-advance every 2-20 minutes) ---------------
     if (currentMode == MODE_SCREEN && !settingsOpen && !editorOpen &&
-        !historyOpen && !questionOpen) {
+        !historyOpen && !questionOpen && !chatOpen) {
         if (nowMs >= saverNextAdvanceAt) {
             int s = pickSaver(false, lastMode5Saver);
             lastMode5Saver = s;
@@ -1753,7 +1923,7 @@ void loop() {
     // ---- think --------------------------------------------------------------
     if ((nowMs >= nextThoughtAt || forceThink) && !displayTypingActive() &&
         !settingsOpen && !editorOpen && !historyOpen && !questionOpen &&
-        !announceActive && (!settings.pauseGroq || forceThink)) {
+        !chatOpen && !announceActive && (!settings.pauseGroq || forceThink)) {
         bool forced = forceThink;
         forceThink = false;
         doThought(nowMs, timeValid, cachedEpoch, forced);

@@ -42,6 +42,7 @@
 #define GROQ_ENDPOINT "https://api.groq.com/openai/v1/chat/completions"
 #define GROQ_MODEL    "openai/gpt-oss-20b"
 #define GROQ_MAX_COMPLETION_TOKENS 320
+#define CHAT_MAX_COMPLETION_TOKENS 240
 
 // NWS active weather alerts (free, no API key, US only)
 #define NWS_ENDPOINT "https://api.weather.gov/alerts/active?point="
@@ -56,8 +57,8 @@
 
 // ---- on-device UI geometry ------------------------------------------------
 #define HEADER_H 28
-#define HDR_BACK_W 48
-#define HDR_FWD_W  48   // forward button spans HDR_BACK_W .. HDR_BACK_W+HDR_FWD_W
+#define HDR_BACK_W 40
+#define HDR_FWD_W  40   // forward button spans HDR_BACK_W .. HDR_BACK_W+HDR_FWD_W
 #define HDR_SET_X  272
 #define HDR_ALERT_X 188
 #define HDR_ALERT_W 26
@@ -72,6 +73,18 @@
 #define Q_LATER_Y 202
 #define Q_LATER_W 120
 #define Q_LATER_H 24
+
+// Chat keyboard geometry (below header, 320x212 content)
+#define CHAT_INPUT_X 6
+#define CHAT_INPUT_Y 82
+#define CHAT_INPUT_W 308
+#define CHAT_INPUT_H 28
+#define CHAT_KB_X 4
+#define CHAT_KB_Y 116
+#define CHAT_KEY_H 27
+#define CHAT_KEY_GAP 2
+#define CHAT_ROW_GAP 3
+#define CHAT_MAX_INPUT 120
 
 // Settings rows
 #define SET_ROW_X    10
