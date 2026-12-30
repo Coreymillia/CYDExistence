@@ -1,6 +1,7 @@
 #include "brain.h"
 #include "config.h"
 #include "content.h"
+#include "sd_store.h"
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -233,6 +234,9 @@ String buildPrompt(const Settings& s, const Memory& m, const String& category,
             p += "\n";
         }
     }
+
+    String lifeCtx = sdLifeContext();
+    if (lifeCtx.length()) p += lifeCtx;
 
     if (!contentMode) {
         static int lastSparkIdx = -1;

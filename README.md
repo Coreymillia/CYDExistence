@@ -553,8 +553,8 @@ Each request carries a compact persistent memory (NVS):
 
 - birth timestamp, boot count (session number), last-thought timestamp,
   **total thoughts generated**
-- last 5 thoughts stored in NVS, but only the **3 newest** are sent to the
-  model, clearly labelled as already-said context rather than topics to continue
+- the 3 newest thoughts stored in NVS, sent to the model as already-said
+  context rather than topics to continue
 - current mood and up to 3 **short-lived wonders** (they expire after 10
   thoughts unless refreshed)
 - UTC day + request count
@@ -616,6 +616,26 @@ best-effort and still shown.
   silently and surfaced in a later prompt as "something touched the glass of
   your screen N times." Header/settings/editor taps are UI only. A 3-second hold
   opens the setup portal.
+
+## Optional SD card life log (Phase 3)
+The CYD's SD slot is optional and mounted on its own **HSPI bus** (CS 5, SCK
+18, MISO 19, MOSI 23) so it does not touch display/touch pins. If no card is
+present the firmware logs `[sd] no card (optional)` and runs exactly as
+before using NVS; it retries mounting every 2 minutes. Removing the card while
+running is also safe: the next failed write logs `[sd] card lost (...)`, closes
+the SD driver, and continues without SD; reinserting it lets the periodic
+retry remount and resume logging with a gap.
+
+While mounted, `/life.log` gets timestamped tab-separated entries (UTC epoch):
+- `THOUGHT` — mood + full generated thought
+- `CHAT` — user message + assistant reply (local check-ins and Groq replies)
+
+Only the most recent few entries are loaded into RAM (tail of the file) and
+the newest 3 are added to brain/chat prompts as a compact timestamped life
+context (“how long alive” comes from the existing birth/boot/last-thought
+fields; timestamps let it reference what it said and when). If the card is
+absent or removed, prompts still work from NVS and existing RAM recent entries,
+with gaps accepted.
 
 ## Serial commands (115200 baud)
 

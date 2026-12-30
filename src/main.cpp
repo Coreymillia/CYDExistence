@@ -16,6 +16,7 @@
 #include "chat.h"
 #include "presence_csi.h"
 #include "content.h"
+#include "sd_store.h"
 
 static Settings settings;
 static Memory mem;
@@ -944,6 +945,9 @@ static void sendChat() {
                                       sizeof(ABSENT_REPLIES[0]))];
             chatAppendLocal(msg, reply);
             finishCheckInOutcome(1);
+            time_t sdNow = time(nullptr);
+            uint32_t sdEpoch = sdNow > 1700000000 ? (uint32_t)sdNow : 0;
+            sdLogEvent("CHAT", msg, reply, sdEpoch);
             Serial.printf("[check-in] local reply: %s\n", reply);
             leaveChatWithReply(reply);
             return;
@@ -986,6 +990,8 @@ static void sendChat() {
     chatWaiting = false;
     if (r.ok) {
         if (checkInCtx.length() > 0) finishCheckInOutcome(1);
+        uint32_t sdEpoch = ep > 1700000000 ? (uint32_t)ep : 0;
+        sdLogEvent("CHAT", msg, r.reply, sdEpoch);
         Serial.printf("[chat] %s\n", r.reply.c_str());
         leaveChatWithReply(r.reply);
         return;
@@ -1858,6 +1864,9 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
         haveThought = true;
         playbackIndex = 0;
         historyAdd(r.thought, r.mood, t > 0 ? (uint32_t)t : 0);
+        time_t sdNow = t > 0 ? t : time(nullptr);
+        sdLogEvent("THOUGHT", r.mood, r.thought,
+                   sdNow > 1700000000 ? (uint32_t)sdNow : 0);
         transientReplyActive = false;
         if (!settingsOpen && !historyOpen && !questionOpen && !chatOpen &&
             !announceActive) {
@@ -1998,6 +2007,7 @@ static void printStatus(uint32_t nowMs) {
                   settings.nwsMixPerDay);
     Serial.printf("CSI diagnostic: %s\n",
                   presenceCsiRunning() ? "running" : "off");
+    Serial.printf("SD card: %s\n", sdStatus().c_str());
     Serial.printf("Chat thread: open=%s waiting=%s topic=%s\n",
                   chatThreadOpen() ? "yes" : "no",
                   chatThreadWaiting() ? "yes" : "no",
@@ -2158,6 +2168,7 @@ void setup() {
     loadAlertState();
     loadQuestionState();
     chatLoad();
+    sdInit();
     Serial.printf("boot #%u, total thoughts: %u, history: %d\n", mem.bootCount,
                   mem.totalThoughts, historyCount());
 
@@ -2254,6 +2265,7 @@ void loop() {
     pollSerial();
     presenceCsiTick();
     displaySetPresenceSignal(presenceCsiRunning());
+    sdTick();
 
     // ---- clock --------------------------------------------------------------
     time_t ep = time(nullptr);

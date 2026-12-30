@@ -5,6 +5,7 @@
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
+#include "sd_store.h"
 
 static const int CHAT_MAX_MSGS = 8;
 static char chatRole[CHAT_MAX_MSGS];
@@ -307,6 +308,8 @@ ChatReply chatSend(const Settings& s, const Memory& m, const String& userText,
             instructions += "\n";
         }
     }
+    String lifeCtx = sdLifeContext();
+    if (lifeCtx.length()) instructions += lifeCtx;
     instructions += "\nTheir new message: ";
     instructions += msg;
 
