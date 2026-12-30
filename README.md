@@ -203,6 +203,11 @@ SEND):
 - Each SEND uses **one request from the same daily quota** and updates the
   header count; PAUSE GROQ, offline WiFi, or daily cap block sending with a
   status message. Input is kept if a send fails so it can be retried.
+- On a successful reply, chat closes automatically and the reply is shown on
+  the current animated screen (Mote's bubble in Modes 6/7, the normal thought
+  view in Modes 1–5) for a short read, then that mode resumes its normal
+  thought/playback. Tap the header chat bubble again to continue the
+  conversation. Failed sends stay in chat so the error can be seen/retried.
 - Back arrow or tapping the chat bubble closes chat; gear closes chat and
   opens Settings. Chat pauses scheduled thoughts, chimes, alerts, savers, and
   the sleep window closes chat.
@@ -306,28 +311,28 @@ thought in static paged form, then begins replaying after the pause. Mote's
 mouth animates by repainting only the small visor mouth patch, while body
 redraws happen only for breathing/blink changes, keeping the scene smooth.
 
-### Mode 7 — Presence (live scene + CSI check-ins)
-Mode 7 is the same living Window scene as Mode 6 — Mote on the desk, window,
-speech bubble, thoughts typing/replaying/playback — with presence monitoring
-running in the background. There is no radar/status screen; the character
-stays alive and chats normally, and only interrupts when it senses someone.
+### Mode 7 — Presence session (returns to Mode 6)
+Mode 7 is a temporary presence-check session on the living Window scene — Mote
+on the desk, window, speech bubble, thoughts/playback — with presence
+monitoring only while the session is open. There is no radar/status screen.
 
 - On entering Mode 7 while awake and connected to WiFi, it automatically
-  starts the WiFi-CSI presence probe (`presence_csi`) on the existing station
-  link. Moving into the router↔CYD radio path raises a presence event, which
-  queues the CHECK-IN card (ANSWER / IGNORE / 45 s timeout), subject to the
-  normal check-in cooldown/ignore backoff. While CSI is running, Mote shows
-  small animated radio waves from his antenna; they disappear when the probe
-  stops. The probe stops when leaving Mode 7 or entering sleep; Mode 7 still
-  displays new thoughts and playback like Mode 6 (only the header shows M7
-  instead of M6).
+  starts the WiFi-CSI probe (`presence_csi`) on the existing station link for
+  up to **60 seconds**. While CSI is running, Mote shows small animated radio
+  waves from his antenna.
+- If motion/presence is detected, the CHECK-IN card appears. Answering (local
+  acknowledgment or Groq chat) or ignoring/timeout finishes the session: CSI
+  stops, the header switches to **M6**, and Mode 6 resumes its normal cycle of
+  generated-thought playback (not the chat conversation). The reply is shown
+  briefly on the scene first. Closing check-in chat without sending counts as
+  ignored.
+- If nobody is detected during the 60-second probe, the session also closes
+  itself and returns to Mode 6, with CSI off. Serial `presence` still triggers
+  an immediate check-in in any mode for testing.
 - If CSI cannot run (WiFi disconnected, CSI init failure, etc.), Mode 7 falls
-  back to random timed checks every **20–45 minutes** while awake. If CSI is
-  running, timed checks are off so it only reacts to actual presence events.
-- Check-in outcomes still go to chat/local acknowledgment as described above;
-  closing check-in chat without sending counts as ignored. Serial `presence`
-  still triggers an immediate check-in in any mode for testing.
-- CSI runs quietly (no per-second serial spam) in Mode 7; `csitest` can turn
+  back to random timed checks every **20–45 minutes** while awake; once that
+  check-in finishes it also returns to Mode 6.
+- CSI stays quiet (no per-second serial spam) in Mode 7; `csitest` can turn
   on verbose once-per-second diagnostics at any time.
 
 ### Sleep screensavers

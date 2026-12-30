@@ -55,8 +55,11 @@ static int playbackIndex = 0;  // 0 = incoming/latest, 1+ = older history
 // ---- Mode 7 timed presence checks -----------------------------------------
 static const uint32_t PRESENCE_MIN_INTERVAL_MS = 20UL * 60UL * 1000UL;
 static const uint32_t PRESENCE_MAX_INTERVAL_MS = 45UL * 60UL * 1000UL;
+static const uint32_t PRESENCE_PROBE_WINDOW_MS = 60000UL;
 static uint32_t nextPresenceCheckAt = 0;
 static uint32_t nextCsiStartTryAt = 0;
+static uint32_t presenceProbeDeadline = 0;
+static bool lastProbeCsiRunning = false;
 static bool presenceLastValid = false;
 static String presenceLastResult;
 static uint32_t presenceLastEpoch = 0;
@@ -583,7 +586,15 @@ static void changeMode(int dir) {
     saveSettings(settings);
     nextPresenceCheckAt = 0;
     nextCsiStartTryAt = 0;
-    if (currentMode != MODE_PRESENCE) presenceCsiStop();
+    presenceProbeDeadline = 0;
+    lastProbeCsiRunning = false;
+    if (currentMode == MODE_PRESENCE) {
+        // Each manual Mode 7 entry is its own check-in session.
+        lastCheckInAt = 0;
+        checkInIgnoreStreak = 0;
+    } else {
+        presenceCsiStop();
+    }
     renderMain();
     Serial.printf("[mode] %d\n", currentMode);
 }
@@ -927,24 +938,14 @@ static void sendChat() {
     reconcileServerQuota(r.quotaLimit, r.quotaRemaining);
     chatWaiting = false;
     if (r.ok) {
-        if (checkInCtx.length() > 0) {
-            finishCheckInOutcome(1);
-            Serial.printf("[chat] %s\n", r.reply.c_str());
-            leaveChatWithReply(r.reply);
-            return;
-        }
-        chatInput = "";
-        chatReply = r.reply;
-        chatStatus = "";
-        chatShift = false;
-        chatSym = false;
-        chatFromCheckIn = false;
-        chatCheckInQuestion = "";
-    } else {
-        chatStatus = r.error.length() ? r.error : String("Chat failed");
+        if (checkInCtx.length() > 0) finishCheckInOutcome(1);
+        Serial.printf("[chat] %s\n", r.reply.c_str());
+        leaveChatWithReply(r.reply);
+        return;
     }
+    chatStatus = r.error.length() ? r.error : String("Chat failed");
     redrawChat();
-    Serial.printf("[chat] %s\n", r.ok ? r.reply.c_str() : r.error.c_str());
+    Serial.printf("[chat] %s\n", r.error.c_str());
 }
 
 static void handleChatKey(const String& key) {
@@ -999,6 +1000,21 @@ static void recordPresenceResult(uint8_t kind) {
                   presenceLastResult.c_str());
 }
 
+static void exitPresenceToScene(const char* reason) {
+    presenceCsiStop();
+    displaySetPresenceSignal(false);
+    presenceProbeDeadline = 0;
+    lastProbeCsiRunning = false;
+    nextPresenceCheckAt = 0;
+    if (currentMode == MODE_PRESENCE) {
+        currentMode = MODE_SCENE;
+        settings.mode = MODE_SCENE;
+        saveSettings(settings);
+    }
+    refreshHeader();
+    Serial.printf("[presence] %s; returning to mode 6\n", reason);
+}
+
 static void finishCheckInOutcome(uint8_t kind) {
     if (kind == 1) {
         checkInIgnoreStreak = 0;
@@ -1006,8 +1022,7 @@ static void finishCheckInOutcome(uint8_t kind) {
         checkInIgnoreStreak++;
     }
     recordPresenceResult(kind);
-    if (currentMode == MODE_PRESENCE && !presenceCsiRunning())
-        scheduleNextPresenceCheck(millis());
+    if (currentMode == MODE_PRESENCE) exitPresenceToScene("check-in done");
 }
 
 static void openCheckIn(uint32_t nowMs) {
@@ -2141,6 +2156,8 @@ void loop() {
             checkInOpen = false;
             presencePending = false;
             nextPresenceCheckAt = 0;
+            presenceProbeDeadline = 0;
+            lastProbeCsiRunning = false;
             transientReplyActive = false;
             chatFromCheckIn = false;
             displaySetPlayback(false);
@@ -2303,6 +2320,8 @@ void loop() {
         displayLedOff();
         setBacklight(220);
         nextCsiStartTryAt = 0;
+        presenceProbeDeadline = 0;
+        lastProbeCsiRunning = false;
         if (!historyOpen) renderMain();
         nextThoughtAt = nowMs + 5000UL;
         lastThoughtShownAt = nowMs;
@@ -2317,10 +2336,18 @@ void loop() {
             presenceCsiStart();
             if (!presenceCsiRunning()) nextCsiStartTryAt = nowMs + 60000UL;
         }
-        if (presenceCsiRunning() && presenceCsiTakeEvent()) {
+        bool csiNow = presenceCsiRunning();
+        if (csiNow && !lastProbeCsiRunning)
+            presenceProbeDeadline = nowMs + PRESENCE_PROBE_WINDOW_MS;
+        if (!csiNow) presenceProbeDeadline = 0;
+        lastProbeCsiRunning = csiNow;
+        if (csiNow && presenceCsiTakeEvent()) {
             Serial.println("[presence] CSI motion/presence detected");
             requestPresence(nowMs, false);
         }
+    } else {
+        lastProbeCsiRunning = false;
+        presenceProbeDeadline = 0;
     }
 
     // ---- question of the day: create at first awake loop of a new local day --
@@ -2394,6 +2421,17 @@ void loop() {
             !chatOpen && !checkInOpen && !asleep) {
             renderMain();
         }
+    }
+    if (currentMode == MODE_PRESENCE && !asleep && presenceProbeDeadline &&
+        (int32_t)(nowMs - presenceProbeDeadline) >= 0 && !checkInOpen &&
+        !presencePending && !chatOpen && !settingsOpen && !editorOpen &&
+        !historyOpen && !questionOpen && !announceActive &&
+        !displayTypingActive()) {
+        exitPresenceToScene("no presence detected");
+        renderMain();
+        setBacklight(255);
+        delay(8);
+        return;
     }
     if (currentMode == MODE_PRESENCE && !asleep && !presenceCsiRunning()) {
         if (nextPresenceCheckAt == 0 && !presencePending && !checkInOpen) {
