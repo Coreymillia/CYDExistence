@@ -263,8 +263,8 @@ static String cleanAscii(const String& raw, int maxLen) {
 ChatReply chatSend(const Settings& s, const Memory& m, const String& userText,
                    const String& context) {
     ChatReply out;
-    if (s.groqKey.length() == 0) {
-        out.error = "Groq key not set";
+    if (!llmHasKey(s)) {
+        out.error = "API key not set";
         return out;
     }
     if (WiFi.status() != WL_CONNECTED) {

@@ -16,6 +16,8 @@ Settings loadSettings() {
     s.wifiSsid = p.getString("ssid", "");
     s.wifiPass = p.getString("pass", "");
     s.groqKey = p.getString("key", "");
+    s.deepseekKey = p.getString("dskey", "");
+    s.provider = p.getUChar("prov", PROVIDER_GROQ);
     s.wakeTime = p.getString("wake", DEF_WAKE);
     s.sleepTime = p.getString("sleep", DEF_SLEEP);
     s.tz = p.getString("tz", DEF_TZ);
@@ -54,6 +56,7 @@ Settings loadSettings() {
     if (s.contentSource >= CONTENT_SOURCE_COUNT) s.contentSource = CONTENT_CHATBOT;
     if (s.nwsMixPerDay > MAX_NWS_MIX_PER_DAY)
         s.nwsMixPerDay = DEF_NWS_MIX_PER_DAY;
+    if (s.provider >= PROVIDER_COUNT) s.provider = PROVIDER_GROQ;
     if (s.model >= GROQ_MODEL_COUNT) s.model = 0;
     if (s.modelSoftLimit < MIN_MODEL_SOFT_LIMIT ||
         s.modelSoftLimit > MAX_MODEL_SOFT_LIMIT)
@@ -86,6 +89,8 @@ void saveSettings(const Settings& s) {
     p.putString("ssid", s.wifiSsid);
     p.putString("pass", s.wifiPass);
     p.putString("key", s.groqKey);
+    p.putString("dskey", s.deepseekKey);
+    p.putUChar("prov", s.provider);
     p.putString("wake", s.wakeTime);
     p.putString("sleep", s.sleepTime);
     p.putString("tz", s.tz);

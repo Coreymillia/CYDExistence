@@ -52,7 +52,9 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                              bool playbackOn, const String& contentSource,
                              uint8_t nwsMixPerDay, bool sdEnabledOn,
                              const String& modelLabel,
-                             uint8_t modelSoftLimit);
+                             uint8_t modelSoftLimit,
+                             const String& providerLabel,
+                             bool deepseekKeySet);
 void displayDrawEditor(const String& title, const String& value);
 const char* displayEditorKeyLabel(int idx);  // 0..15, row-major
 void displayDrawHistory(const String& text, const String& mood,
@@ -75,6 +77,9 @@ void displaySetNextThoughtText(const String& text);
 void displayStartTyping(const String& text, const String& mood, uint32_t now,
                         int mode);
 void displayShowStatic(const String& text, const String& mood, int mode);
+// Dedicated canned sleep screen: canned text (top), clock, weather + alert.
+void displayStartSleepCanned(const String& text, const String& mood,
+                             uint32_t now);
 void displayUpdate(uint32_t now);
 
 // Playback mode: when on, modes signal once after a message's display cycle

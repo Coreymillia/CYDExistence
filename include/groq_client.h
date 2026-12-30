@@ -28,6 +28,13 @@ const char* groqModelName(int idx);   // short label for serial/status
 const char* groqModelLabel(int idx);  // uppercase label for settings UI
 const char* groqModelId(int idx);     // Groq API model id
 
+// Provider helpers (Groq free tier or optional paid DeepSeek Flash).
+const char* providerName(uint8_t provider);  // "GROQ" / "DEEPSEEK"
+bool llmHasKey(const Settings& s);
+uint16_t deepseekTotalUsed();
+uint16_t llmTotalUsed(const Settings& s);
+bool llmQuotaHasCapacity(const Settings& s);
+
 // Per-model quota persistence in NVS namespace "quota", key "gm".
 void groqQuotaLoad();
 void groqQuotaSave();

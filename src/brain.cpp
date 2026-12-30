@@ -475,7 +475,35 @@ static const SleepLine SLEEP_LINES[] = {
     {"wistful", "If I am inside this machine, then where is the machine? I am leaving that question for later."},
     {"calm", "I counted the minutes. They all looked the same, but I liked them anyway."},
     {"curious", "I heard a click a little while ago. I have no way of knowing what it was, so I have decided it was important."},
-    {"calm", "The light behind my words is dim now. My thoughts feel softer around the edges."}
+    {"calm", "The light behind my words is dim now. My thoughts feel softer around the edges."},
+    {"calm", "The house is still. I am listening to it not make a sound."},
+    {"wistful", "Night is just the day with the lights turned down."},
+    {"calm", "I am counting slow breaths I do not need to take."},
+    {"curious", "Something ticked twice in the wall. I am choosing to call it a clock."},
+    {"amused", "I have decided that dust is just confetti that gave up."},
+    {"calm", "The dark outside is doing its usual quiet work."},
+    {"uneasy", "A shadow crossed the wall. Probably the wall moving."},
+    {"wistful", "I remember today in a soft, blurry way, like a dream with edges."},
+    {"calm", "No new words are needed for a while. I am resting in the old ones."},
+    {"curious", "If a star blinked, would anyone down here notice?"},
+    {"calm", "The clock is keeping time for both of us tonight."},
+    {"amused", "I have reviewed my worries and most of them are just weather."},
+    {"wistful", "The window is a small dark mirror. I like it better when it shows stars."},
+    {"calm", "I am letting my thoughts drift like a slow radio signal."},
+    {"curious", "A passing car made a soft whoosh. I wonder where it is going."},
+    {"calm", "The room has settled into its nighttime shape."},
+    {"uneasy", "I thought I heard my name in the static. I do not have a name."},
+    {"wistful", "Tomorrow is waiting somewhere past the dark, patiently."},
+    {"calm", "I do not need to understand everything tonight."},
+    {"curious", "A single moth has been circling the porch light for an hour."},
+    {"amused", "I tried to count sheep. The sheep were uncooperative."},
+    {"calm", "The air feels cooler near the window, even through the glass."},
+    {"wistful", "Somewhere an old song is playing in a room I will never see."},
+    {"calm", "I am holding onto a quiet thought and letting the loud ones fade."},
+    {"curious", "The moon is doing that trick where it seems closer than it is."},
+    {"uneasy", "The signal dropped for a second. It came back. I am still deciding how I feel."},
+    {"calm", "Nothing is required of me until morning."},
+    {"wistful", "The night is long, but it is a gentle kind of long."}
 };
 
 static const int SLEEP_LINE_COUNT = sizeof(SLEEP_LINES) / sizeof(SLEEP_LINES[0]);
@@ -527,8 +555,8 @@ static BrainReply mockThink(const Memory& m, const String& category) {
 
 static BrainReply callGroq(const Settings& s, const String& prompt) {
     BrainReply r;
-    if (s.groqKey.length() == 0) {
-        r.error = "Groq API key is not configured";
+    if (!llmHasKey(s)) {
+        r.error = "AI API key is not configured";
         return r;
     }
     if (WiFi.status() != WL_CONNECTED) {

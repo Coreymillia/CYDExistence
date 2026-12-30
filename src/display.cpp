@@ -873,7 +873,9 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                              bool playbackOn, const String& contentSource,
                              uint8_t nwsMixPerDay, bool sdEnabledOn,
                              const String& modelLabel,
-                             uint8_t modelSoftLimit) {
+                             uint8_t modelSoftLimit,
+                             const String& providerLabel,
+                             bool deepseekKeySet) {
     displayStop();
     gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
 
@@ -949,7 +951,7 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
         drawButtonBox(SET_ROW_X, SET_ROW_Y + 3 * SET_ROW_GAP, SET_ROW_W,
                       SET_ROW_H, "SD CARD", sdEnabledOn ? "ON" : "OFF",
                       false, sdEnabledOn);
-    } else {
+    } else if (page == 7) {
         drawAdjustRow(SET_ROW_Y + 0 * SET_ROW_GAP, "MODEL",
                       modelLabel, false);
         drawAdjustRow(SET_ROW_Y + 1 * SET_ROW_GAP, "SWITCH AT",
@@ -959,6 +961,15 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
         drawActionRow(SET_ROW_Y + 3 * SET_ROW_GAP, "SPARE/MODEL",
                       String((int)GROQ_MODEL_DAILY_LIMIT -
                              (int)modelSoftLimit));
+    } else {
+        drawAdjustRow(SET_ROW_Y + 0 * SET_ROW_GAP, "PROVIDER",
+                      providerLabel, false);
+        drawActionRow(SET_ROW_Y + 1 * SET_ROW_GAP, "DS KEY",
+                      String(deepseekKeySet ? "SET" : "NOT SET"));
+        drawActionRow(SET_ROW_Y + 2 * SET_ROW_GAP, "DS MODEL",
+                      String("DEEPSEEK-FLASH"));
+        drawActionRow(SET_ROW_Y + 3 * SET_ROW_GAP, "DS CAP",
+                      String(DEEPSEEK_MAX_COMPLETION_TOKENS) + " TOK");
     }
     drawSettingsBottomBar();
 }
@@ -3044,6 +3055,250 @@ static void drawSmallWrapped(const String& text, int x, int y, int maxChars,
     }
 }
 
+// ---- dedicated canned sleep screen ----------------------------------------
+static const int SLEEP_CANNED_LAYOUT = 100;
+
+static String sleepCannedText;
+static String sleepCannedMood;
+static String sleepCannedLines[4];
+static int sleepCannedLineCount = 0;
+static int sleepCannedTotalChars = 0;
+static uint16_t sleepCannedReveal = 0;
+static uint8_t sleepCannedSize = 2;
+static uint32_t sleepCannedThinkUntil = 0;
+static uint32_t sleepCannedNextChar = 0;
+static String sleepCannedLastClockKey;
+static bool sleepCannedWxDirty = true;
+
+static void drawSleepCannedTextRegion() {
+    gfx->fillRect(0, HEADER_H, SCREEN_W, 76, bgColor);
+    if (sleepCannedLineCount <= 0) return;
+    int glyphH = 8 * sleepCannedSize;
+    int charW = 6 * sleepCannedSize;
+    int lineH = sleepCannedSize == 2 ? 17 : 10;
+    int top = 30 + (72 - sleepCannedLineCount * lineH) / 2;
+    int remain = (int)sleepCannedReveal;
+    gfx->setTextSize(sleepCannedSize);
+    gfx->setTextColor(thoughtColor);
+    for (int i = 0; i < sleepCannedLineCount && remain > 0; i++) {
+        int len = sleepCannedLines[i].length();
+        int take = len < remain ? len : remain;
+        if (take > 0) {
+            String part = sleepCannedLines[i].substring(0, take);
+            int tw = take * charW;
+            gfx->setCursor((SCREEN_W - tw) / 2,
+                           top + i * lineH + (lineH - glyphH) / 2);
+            gfx->print(part);
+        }
+        remain -= len;
+    }
+    gfx->drawFastHLine(14, HEADER_H + 76, 292, HDR_LINE);
+}
+
+static void drawSleepCannedClock(bool force) {
+    time_t t = time(nullptr);
+    String timeStr, dateStr;
+    if (t > 1700000000) {
+        static const char* DAYS[] = {"Sun", "Mon", "Tue", "Wed",
+                                     "Thu", "Fri", "Sat"};
+        static const char* MONTHS[] = {"Jan", "Feb", "Mar", "Apr",
+                                       "May", "Jun", "Jul", "Aug",
+                                       "Sep", "Oct", "Nov", "Dec"};
+        struct tm ltm, gtm;
+        struct tm* ltp = localtime(&t);
+        if (ltp) {
+            ltm = *ltp;
+            char tbuf[24];
+            if (clk24h) {
+                if (clkSeconds)
+                    snprintf(tbuf, sizeof(tbuf), "%02d:%02d:%02d",
+                             ltm.tm_hour, ltm.tm_min, ltm.tm_sec);
+                else
+                    snprintf(tbuf, sizeof(tbuf), "%02d:%02d", ltm.tm_hour,
+                             ltm.tm_min);
+            } else {
+                int h12 = ltm.tm_hour % 12;
+                if (h12 == 0) h12 = 12;
+                const char* ap = ltm.tm_hour < 12 ? "AM" : "PM";
+                if (clkSeconds)
+                    snprintf(tbuf, sizeof(tbuf), "%02d:%02d:%02d %s", h12,
+                             ltm.tm_min, ltm.tm_sec, ap);
+                else
+                    snprintf(tbuf, sizeof(tbuf), "%02d:%02d %s", h12,
+                             ltm.tm_min, ap);
+            }
+            timeStr = String(tbuf);
+            char dbuf[40];
+            snprintf(dbuf, sizeof(dbuf), "%s %s %d %d",
+                     DAYS[ltm.tm_wday % 7], MONTHS[ltm.tm_mon % 12],
+                     ltm.tm_mday, ltm.tm_year + 1900);
+            dateStr = String(dbuf);
+            (void)gtm;
+        }
+    }
+    String key = timeStr + "|" + dateStr;
+    if (!force && key == sleepCannedLastClockKey) return;
+    sleepCannedLastClockKey = key;
+
+    gfx->fillRect(0, 106, SCREEN_W, 40, bgColor);
+    if (timeStr.length() == 0) {
+        gfx->setTextSize(2);
+        gfx->setTextColor(HDR_ICON);
+        const char* msg = "waiting for time";
+        int tw = (int)strlen(msg) * 12;
+        gfx->setCursor((SCREEN_W - tw) / 2, 118);
+        gfx->print(msg);
+    } else {
+        gfx->setTextSize(3);
+        gfx->setTextColor(HDR_ACTIVE);
+        int tw = timeStr.length() * 18;
+        gfx->setCursor((SCREEN_W - tw) / 2, 108);
+        gfx->print(timeStr);
+        gfx->setTextSize(1);
+        gfx->setTextColor(HDR_ICON);
+        int dw = dateStr.length() * 6;
+        gfx->setCursor((SCREEN_W - dw) / 2, 136);
+        gfx->print(dateStr);
+    }
+    gfx->drawFastHLine(14, 146, 292, HDR_LINE);
+}
+
+static void drawSleepCannedWeather() {
+    sleepCannedWxDirty = false;
+    gfx->fillRect(0, 148, SCREEN_W, SCREEN_H - 148, bgColor);
+    bool haveWx = wxValid;
+    String head = haveWx && wxHeadline.length() ? wxHeadline
+                                                : String("WEATHER");
+    String detail = haveWx && wxDetail.length()
+                        ? wxDetail
+                        : (wxDetail.length() ? wxDetail
+                                             : String("Fetching forecast..."));
+    if (haveWx) {
+        drawWeatherIcon(wxIconKind, 10, 148);
+    } else {
+        drawWeatherIcon("cloud", 10, 148);
+    }
+    if (head.length() > 20) head = head.substring(0, 20);
+    gfx->setTextSize(2);
+    gfx->setTextColor(haveWx ? textColorForMood("calm") : HDR_ICON);
+    gfx->setCursor(64, 151);
+    gfx->print(head);
+    if (detail.length() > 46) detail = detail.substring(0, 46);
+    if (detail.length()) {
+        gfx->setTextSize(1);
+        gfx->setTextColor(haveWx ? HDR_ICON : BTN_BORDER);
+        // two short lines for the current conditions
+        String d1 = detail, d2;
+        if (d1.length() > 40) {
+            int sp = d1.lastIndexOf(' ', 40);
+            if (sp < 20) sp = 40;
+            d2 = d1.substring(sp + 1);
+            d1 = d1.substring(0, sp);
+        }
+        gfx->setCursor(64, 171);
+        gfx->print(d1);
+        if (d2.length()) {
+            gfx->setCursor(64, 181);
+            gfx->print(d2);
+        }
+    }
+    if (wxHasAlert && wxAlert.length()) {
+        uint16_t ac = RGB565(255, 140, 90);
+        gfx->fillTriangle(18, 198, 29, 220, 7, 220, ac);
+        gfx->setTextSize(1);
+        gfx->setTextColor(bgColor);
+        gfx->setCursor(16, 207);
+        gfx->print("!");
+        gfx->setTextColor(ac);
+        gfx->setCursor(36, 197);
+        gfx->print("NWS ALERT");
+        drawSmallWrapped(wxAlert, 36, 209, 44, 2, ac);
+    } else {
+        String foot = wxWind.length() ? wxWind : String("");
+        if (foot.length() == 0 && haveWx) foot = "NO ACTIVE ALERTS";
+        if (foot.length()) {
+            if (foot.length() > 48) foot = foot.substring(0, 48);
+            gfx->setTextSize(1);
+            gfx->setTextColor(BTN_BORDER);
+            gfx->setCursor(10, 207);
+            gfx->print(foot);
+        }
+    }
+    gfx->setTextSize(2);
+}
+
+static void buildSleepCannedLines(const String& text) {
+    sleepCannedLineCount = 0;
+    sleepCannedTotalChars = 0;
+    int maxChars = sleepCannedSize == 2 ? 25 : 50;
+    int pos = 0, len = text.length();
+    while (pos < len && sleepCannedLineCount < 4) {
+        while (pos < len && text.charAt(pos) == ' ') pos++;
+        if (pos >= len) break;
+        int take = len - pos;
+        if (take > maxChars) take = maxChars;
+        if (pos + take < len) {
+            int sp = -1;
+            for (int k = take - 1; k > 0; k--) {
+                if (text.charAt(pos + k) == ' ') {
+                    sp = k;
+                    break;
+                }
+            }
+            if (sp > 0) take = sp;
+        }
+        String seg = text.substring(pos, pos + take);
+        seg.trim();
+        if (seg.length()) {
+            sleepCannedLines[sleepCannedLineCount++] = seg;
+            sleepCannedTotalChars += seg.length();
+        }
+        pos += take;
+    }
+}
+
+void displayStartSleepCanned(const String& text, const String& mood,
+                             uint32_t now) {
+    displayStop();
+    layoutMode = SLEEP_CANNED_LAYOUT;
+    contentActive = true;
+    thoughtColor = textColorForMood(mood);
+    sleepCannedMood = mood;
+    sleepCannedText = text;
+    sleepCannedSize = text.length() <= 96 ? 2 : 1;
+    buildSleepCannedLines(text);
+    sleepCannedReveal = optTypewriter ? 0 : (uint16_t)sleepCannedTotalChars;
+    sleepCannedThinkUntil = now + 500 + (esp_random() % 500);
+    sleepCannedNextChar = sleepCannedThinkUntil;
+    typingActive = optTypewriter && sleepCannedTotalChars > 0;
+    typingFinished = !typingActive;
+    replayTyping = false;
+    blinkingNow = false;
+    sleepCannedLastClockKey = "";
+    sleepCannedWxDirty = true;
+
+    gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
+    drawSleepCannedTextRegion();
+    drawSleepCannedClock(true);
+    drawSleepCannedWeather();
+}
+
+static void updateSleepCanned(uint32_t now) {
+    if (typingActive && now >= sleepCannedThinkUntil) {
+        if ((int32_t)(now - sleepCannedNextChar) >= 0) {
+            sleepCannedReveal++;
+            sleepCannedNextChar = now + 35;
+            drawSleepCannedTextRegion();
+            if ((int)sleepCannedReveal >= sleepCannedTotalChars) {
+                typingActive = false;
+                typingFinished = true;
+            }
+        }
+    }
+    drawSleepCannedClock(false);
+    if (sleepCannedWxDirty) drawSleepCannedWeather();
+}
+
 static void drawWeatherPanel() {
     gfx->fillRect(0, HEADER_H, SCREEN_W, M2_TEXT_Y - HEADER_H, bgColor);
     if (!wxValid) {
@@ -3112,8 +3367,11 @@ void displaySetWeatherData(bool valid, const String& headline,
     wxAlert = alertText;
     wxHasAlert = hasAlert;
     sceneSetWeather(valid, iconKind);
+    sleepCannedWxDirty = true;
     if (layoutMode == MODE_WEATHER && contentActive) {
         drawWeatherPanel();
+    } else if (layoutMode == SLEEP_CANNED_LAYOUT && contentActive) {
+        drawSleepCannedWeather();
     }
 }
 
@@ -3528,6 +3786,10 @@ void displayShowStatic(const String& text, const String& mood, int mode) {
 
 void displayUpdate(uint32_t now) {
     updateNewThoughtHint(now);
+    if (layoutMode == SLEEP_CANNED_LAYOUT && contentActive) {
+        updateSleepCanned(now);
+        return;
+    }
     if (layoutMode == MODE_SCENE && contentActive) {
         sceneUpdate(now);
         if (sceneTakePlaybackDue()) signalPlaybackDue();

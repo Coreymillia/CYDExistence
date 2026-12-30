@@ -165,8 +165,8 @@ static String triviaPrompt(const TriviaState& t, uint8_t cat) {
 TriviaReply triviaGenerate(const Settings& s, TriviaState& t,
                            uint8_t category) {
     TriviaReply out;
-    if (s.groqKey.length() == 0) {
-        out.error = "Groq key not set";
+    if (!llmHasKey(s)) {
+        out.error = "API key not set";
         return out;
     }
     if (WiFi.status() != WL_CONNECTED) {

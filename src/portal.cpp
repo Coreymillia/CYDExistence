@@ -172,10 +172,25 @@ static String pageForm(const Settings& cur) {
     h += "<label>WiFi password</label><input type='password' name='pass' "
          "maxlength='64' value='" + htmlEscape(cur.wifiPass) + "'>";
 
-    // ---- Groq key ----
+    // ---- AI provider / keys ----
+    h += "<label>AI provider</label><select name='provider'>";
+    h += String("<option value='0'") +
+         (cur.provider == PROVIDER_GROQ ? " selected" : "") +
+         ">Groq (free tier, 3-model failover)</option>";
+    h += String("<option value='1'") +
+         (cur.provider == PROVIDER_DEEPSEEK ? " selected" : "") +
+         ">DeepSeek (paid alternative)</option>";
+    h += "</select>";
+    h += "<div class='hint'>DeepSeek uses deepseek-flash only (non-thinking) with a "
+         "small 240-token completion cap.</div>";
     h += "<label>Groq API key</label><input type='text' name='key' maxlength='160' value='" +
          htmlEscape(cur.groqKey) + "'>"
          "<div class='hint'>Stored only in the device's flash.</div>";
+    h += "<label>DeepSeek API key (optional paid provider)</label>"
+         "<input type='password' name='dskey' maxlength='160' value='" +
+         htmlEscape(cur.deepseekKey) + "'>"
+         "<div class='hint'>Stored only in the device's flash. Used when "
+         "AI provider is set to DeepSeek.</div>";
 
     // ---- schedule / budget ----
     h += "<div class='row'><div><label>Wake time</label>"
@@ -278,6 +293,11 @@ static Settings settingsFromForm(const Settings& base, bool forceDemo) {
     }
     if (server.hasArg("pass")) s.wifiPass = server.arg("pass");
     if (server.hasArg("key")) s.groqKey = server.arg("key");
+    if (server.hasArg("dskey")) s.deepseekKey = server.arg("dskey");
+    if (server.hasArg("provider")) {
+        s.provider = (uint8_t)constrain(server.arg("provider").toInt(), 0,
+                                        PROVIDER_COUNT - 1);
+    }
     if (server.hasArg("wake")) s.wakeTime = server.arg("wake");
     if (server.hasArg("sleep")) s.sleepTime = server.arg("sleep");
     if (server.hasArg("tz")) s.tz = server.arg("tz");
@@ -317,6 +337,7 @@ static Settings settingsFromForm(const Settings& base, bool forceDemo) {
 
     s.wifiSsid.trim();
     s.groqKey.trim();
+    s.deepseekKey.trim();
     s.tz.trim();
     if (parseHHMM(s.wakeTime, -1) < 0) s.wakeTime = DEF_WAKE;
     if (parseHHMM(s.sleepTime, -1) < 0) s.sleepTime = DEF_SLEEP;

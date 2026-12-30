@@ -41,9 +41,13 @@ Or join the AP from a phone and open `http://192.168.4.1`:
    - **WiFi network (2.4 GHz)** — scans nearby networks into a dropdown with
      signal strength/channel/lock; pick one, or type a hidden SSID manually.
      **rescan** link reloads the scan. Password field below.
+   - **AI provider** — choose **Groq** (default free 3-model failover) or
+     **DeepSeek Flash** (optional paid alternative).
    - **Groq API key**
+   - **DeepSeek API key (optional paid provider)** — stored only in device
+     flash and used when DeepSeek is selected.
    - **Wake time** / **Sleep time** (ON/OFF window; default `08:00` / `23:00`)
-   - **Thoughts per day** (default `100`, configurable 1–100)
+   - **Thoughts per day** (default `300`, configurable 1–300)
    - **Latitude / Longitude** — US coordinates enable free **NWS active
      weather alerts** in the character's context; leave blank to disable
    - **Timezone** — dropdown of common zones (plus custom if an old value
@@ -72,7 +76,7 @@ portal again.
 > same time for always-awake.
 
 Settings and memory live in NVS (internal flash), so they survive power loss
-and reflashing (unless the NVS partition is erased). The Groq key is stored
+and reflashing (unless the NVS partition is erased). The Groq and DeepSeek keys are stored
 unencrypted in NVS — normal for a hobby ESP32 project.
 
 ## Header, modes, and on-device settings
@@ -92,7 +96,7 @@ The top bar is always present during normal operation:
 - **Refresh icon** (circular arrow in the gap after the mode label) replays
   the latest generated thought from the top and resets playback to start over
   from newest history entry (history index 0).
-- Centre shows a compact **M1**…**M8** mode tag, or **S1/8**…**S8/8** in
+- Centre shows a compact **M1**…**M8** mode tag, or **S1/9**…**S9/9** in
   settings.
 - **Request counter** right of centre shows total requests used across the
   three models over the configured daily budget (`19/300`; turns amber at 80%
@@ -428,12 +432,19 @@ The sleep window can use:
 - **VISUAL** — calm subset (**DEEP STARS, GALAXY, SONAR, SPOTLIGHT, GEARS**)
   as border-aware savers at dimmed backlight, rotating every 2–20 minutes, with
   the same centered 252×148 text panel showing canned messages.
-- **CANNED** — original typed canned thoughts in the current text mode
-  (Mode 6 falls back to Mode 1 while asleep so the scene stays an awake view).
-- **MIX** — alternating full-screen calm savers and canned thoughts.
+- **CANNED** — a dedicated sleep layout with **40 short canned messages** in a
+  large rotation. The canned message is typed at the top of the content area;
+  below it are a live clock (time and date, respecting 24-hour/seconds
+  settings), a visual weather icon with the current NWS temperature/conditions
+  and a short description. When an NWS alert is current, an **NWS ALERT**
+  banner appears in addition to the small weather display in the lower alert
+  area; when no alert is active, the wind line (or `NO ACTIVE ALERTS`) is shown
+  there. The same canned layout is used during the canned portion of MIX.
+- **MIX** — alternating full-screen calm savers and the dedicated canned sleep
+  screen.
 
 Sleep visuals never consume Groq requests and weather/forecast fetching
-continues.
+continues (so the canned screen's clock, weather, and alert stay current).
 
 NWS alerts: when a new alert arrives while awake, a one-time alert notice is
 shown (max **2 per 24 hours**, stored in NVS so reboots don't reset it); the
@@ -445,43 +456,43 @@ thought in the new mode; the next scheduled thought follows the same rhythm.
 
 ### On-device settings (header gear)
 
-Seven pages, with a split **BACK | NEXT** bar at the bottom:
+Nine pages, with a split **BACK | NEXT** bar at the bottom:
 
-**Page 1 / 8**
+**Page 1 / 9**
 1. **INVERT DISPLAY** — ON/OFF (panel polarity)
 2. **COLOR SWAP** — ON/OFF (RGB↔BGR colour order fix)
 3. **DEMO MODE** — ON/OFF (offline mock thoughts)
 4. **OPEN AP SETTINGS** — starts the setup AP at any time; all web fields are
    available, and saving restarts back into normal operation
 
-**Page 2 / 8**
+**Page 2 / 9**
 1. **WAKE TIME** — `<` / `>` adjust by 30 minutes
 2. **SLEEP TIME** — `<` / `>` adjust by 30 minutes
 3. **BG COLOR** — cycles BLACK / MIDNIGHT / FOREST / PLUM / CHARCOAL / DEEP TEAL
 4. **TEXT COLOR** — cycles MOOD (auto by mood) / WHITE / CYAN / GREEN / AMBER /
    VIOLET / ROSE / RED
 
-**Page 3 / 8**
+**Page 3 / 9**
 1. **LATITUDE** — opens a numeric keypad editor
 2. **LONGITUDE** — opens a numeric keypad editor
 3. **REQUESTS/DAY** — `<` / `>` adjust by 5 (1–300)
 4. **REFRESH WEATHER** — forces an NWS alert + forecast refetch
 
-**Page 4 / 8**
+**Page 4 / 9**
 1. **TYPEWRITER** — ON/OFF (typing animation in both modes)
 2. **SUBTLE EFFECTS** — ON/OFF (Mode 1 idle highlight/pulse/scanline + Mode 2 glitch event)
 3. **SCROLL SPEED** — `<` / `>` cycles SLOW (10 px/s) / NORMAL (16 px/s) /
    FAST (26 px/s) for typewriter-off overflow scrolling in Modes 2–4
 4. **HISTORY LOG** — opens the saved message viewer
 
-**Page 5 / 8**
+**Page 5 / 9**
 1. **TIMEZONE** — `<` / `>` cycles EASTERN / CENTRAL / MOUNTAIN / ARIZONA /
    PACIFIC / ALASKA / HAWAII / UTC
 2. **24-HOUR CLOCK** — ON/OFF
 3. **CLOCK SECONDS** — ON/OFF
 4. **SHOW UTC CLOCK** — ON/OFF
 
-**Page 6 / 8**
+**Page 6 / 9**
 1. **SLEEP SCREEN** — `<` / `>` cycles **CANNED** (typed sleep thoughts),
    **VISUAL** (calm savers below the header), or **MIX** (alternating savers
    and occasional canned thoughts; default).
@@ -503,7 +514,7 @@ Seven pages, with a split **BACK | NEXT** bar at the bottom:
    asleep, playback is suspended so sleep screensavers keep their normal
    behavior.
 
-**Page 7 / 8**
+**Page 7 / 9**
 1. **CLEAR CONVERSATION** — clears the persistent chat history and open
    conversation thread (generated thought history and playback are kept).
    Also available as serial `clearchat`.
@@ -519,7 +530,7 @@ Seven pages, with a split **BACK | NEXT** bar at the bottom:
    logging completely; ON attempts an immediate mount. Can be toggled anytime
    as a safety switch if a card is absent or unreliable.
 
-**Page 8 / 8**
+**Page 8 / 9**
 1. **MODEL** — `<` / `>` selects the preferred Groq model, cycling
    **GPT-OSS-20B / GPT-OSS-120B / QWEN3-32B**. Each request starts with the
    preferred model; if it reaches the per-model switch cap or returns HTTP 429,
@@ -533,6 +544,16 @@ Seven pages, with a split **BACK | NEXT** bar at the bottom:
    model.
 4. **SPARE/MODEL** — read-only display of the headroom left by SWITCH AT at the
    standard 100/model free limit (default `10`).
+
+**Page 9 / 9**
+1. **PROVIDER** — `<` / `>` switches between **GROQ** and **DEEPSEEK**.
+   Groq uses the preferred model/switch-at/failover behavior on Page 8. DeepSeek
+   uses the paid key saved from the setup AP and `deepseek-flash` only.
+2. **DS KEY** — read-only `SET` / `NOT SET` status; tapping it opens the setup
+   AP so the DeepSeek key can be entered/saved.
+3. **DS MODEL** — read-only `DEEPSEEK-FLASH` (thinking is explicitly disabled
+   per request).
+4. **DS CAP** — read-only `240 TOK` per-request completion cap.
 
 **BACK** goes to the previous page, or closes settings from page 1. **NEXT**
 cycles pages. The keypad has 0–9, `.`, `-`, DEL, CLR, CANCEL, OK; it validates
@@ -549,6 +570,16 @@ quota (observed 100 requests/day per model):
 1. `openai/gpt-oss-20b` — default/primary voice
 2. `openai/gpt-oss-120b` — first failover
 3. `qwen/qwen3-32b` — second failover
+
+**Providers:** Groq is the default. The optional paid **DeepSeek** provider
+uses `deepseek-flash` only (never the Pro model), explicitly requests
+non-thinking mode (`thinking: {"type": "disabled"}`), and caps each request at
+`min(callers cap, 240)` completion tokens with the same 2,000-token request
+ceiling. DeepSeek requests use the device's paid key, count against the same
+configured daily software budget, and have their own local persisted daily
+counter (`quota` key `ds`); there is no automatic cross-provider failover —
+switch providers explicitly in Settings → Page 9 or the setup AP. Groq's
+three-model failover below applies whenever provider is Groq.
 
 The default strategy is **preferred model with automatic failover**: every
 request starts with the model selected in **Settings → Page 8 → MODEL** (default

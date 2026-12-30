@@ -268,7 +268,7 @@ static void refreshHeader() {
 // Per-model quota state lives in groq_client; mem.dayCount mirrors the total
 // used across models for the header, prompts, and the daily software cap.
 static void syncQuotaToMem(bool save) {
-    uint16_t total = groqTotalUsed();
+    uint16_t total = llmTotalUsed(settings);
     bool changed = false;
     if (mem.dayCount != total) {
         mem.dayCount = total;
@@ -292,7 +292,7 @@ static bool reloadQuotaTick() {
     time_t ep = time(nullptr);
     bool changed = false;
     if (ep > 1700000000) changed = groqQuotaTick(ep);
-    uint16_t total = groqTotalUsed();
+    uint16_t total = llmTotalUsed(settings);
     if (mem.dayCount != total) {
         mem.dayCount = total;
         changed = true;
@@ -314,7 +314,7 @@ static bool reloadQuotaTick() {
 static bool quotaCanRequest() {
     reloadQuotaTick();
     return mem.dayCount < settings.dailyBudget &&
-           groqQuotaHasCapacity(settings.modelSoftLimit);
+           llmQuotaHasCapacity(settings);
 }
 
 static String formatHistoryTime(uint32_t ep) {
@@ -604,8 +604,8 @@ static void renderTrivia() {
 static void beginTriviaQuestion(uint32_t nowMs) {
     (void)nowMs;
     if (triviaWaiting) return;
-    if (settings.groqKey.length() == 0) {
-        triviaStatus = "Groq key not set";
+    if (!llmHasKey(settings)) {
+        triviaStatus = "API key not set";
         renderTrivia();
         return;
     }
@@ -799,7 +799,9 @@ static void renderMain() {
                                 contentSourceName(settings.contentSource),
                                 settings.nwsMixPerDay, settings.sdEnabled,
                                 String(groqModelLabel(settings.model)),
-                                settings.modelSoftLimit);
+                                settings.modelSoftLimit,
+                                String(providerName(settings.provider)),
+                                settings.deepseekKey.length() > 0);
     } else if (currentMode == MODE_SCREEN) {
         stopSaver();
         refreshHeader();
@@ -1896,7 +1898,7 @@ static bool handleUiTap(int x, int y) {
                 Serial.printf("[sd] setting %s\n",
                               settings.sdEnabled ? "on" : "off");
             }
-        } else {  // page 8: preferred Groq model + per-model switch cap
+        } else if (settingsPage == 7) {  // page 8: preferred Groq model + per-model switch cap
             if (row == 0 && (leftArrow || rightArrow)) {
                 int idx = settings.model;
                 if (rightArrow)
@@ -1919,6 +1921,23 @@ static bool handleUiTap(int x, int y) {
                     Serial.printf("[model] switch-at %u per model\n",
                                   (unsigned)settings.modelSoftLimit);
                 }
+            }
+        } else {  // page 9: provider / DeepSeek status
+            if (row == 0 && (leftArrow || rightArrow)) {
+                int idx = settings.provider;
+                if (rightArrow)
+                    idx = (idx + 1) % PROVIDER_COUNT;
+                else
+                    idx = (idx + PROVIDER_COUNT - 1) % PROVIDER_COUNT;
+                settings.provider = (uint8_t)idx;
+                saveSettings(settings);
+                syncQuotaToMem(true);
+                Serial.printf("[provider] %s\n",
+                              providerName(settings.provider));
+            } else if (row == 1) {
+                bool res = portalRun(settings);
+                applyPortalResult();
+                if (res) settingsOpen = false;
             }
         }
         renderMain();
@@ -2021,9 +2040,12 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
         }
         if (!quotaCanRequest()) {
             time_t next = nextUtcMidnight(epoch);
-            uint32_t qr = groqNextResetEpoch(epoch, settings.modelSoftLimit);
-            if (qr > (uint32_t)epoch && qr < (uint32_t)next)
-                next = (time_t)qr;
+            if (settings.provider == PROVIDER_GROQ) {
+                uint32_t qr =
+                    groqNextResetEpoch(epoch, settings.modelSoftLimit);
+                if (qr > (uint32_t)epoch && qr < (uint32_t)next)
+                    next = (time_t)qr;
+            }
             nextThoughtAt = nowMs +
                             (uint32_t)((int32_t)(next - epoch) + 2) * 1000UL;
             return;
@@ -2217,12 +2239,11 @@ static void printStatus(uint32_t nowMs) {
                   WiFi.status() == WL_CONNECTED ? "connected" : "offline",
                   WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "-",
                   WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0);
-    Serial.printf("SSID: %s  key set: %s  demo: %s  invert: %s  rgbswap: %s\n",
-                  settings.wifiSsid.c_str(),
+    Serial.printf("SSID: %s  provider: %s  active key set: %s  Groq key: %s  DeepSeek key: %s\n",
+                  settings.wifiSsid.c_str(), providerName(settings.provider),
+                  llmHasKey(settings) ? "yes" : "no",
                   settings.groqKey.length() ? "yes" : "no",
-                  settings.demoMode ? "yes" : "no",
-                  settings.invertDisplay ? "yes" : "no",
-                  settings.colorSwap ? "yes" : "no");
+                  settings.deepseekKey.length() ? "yes" : "no");
     Serial.printf("Time: %s  %s  UTC day %u\n",
                   tv ? formatLocalTime(ep).c_str() : "not synced",
                   isAwakeAt(ep, wakeMin, sleepMin) || !tv ? "awake" : "sleep-ing",
@@ -2234,9 +2255,10 @@ static void printStatus(uint32_t nowMs) {
                   mem.dayCount, settings.dailyBudget, mem.bootCount,
                   mem.totalThoughts);
     time_t qep = ep;
-    Serial.printf("Model: preferred %s (%s), switch at %u/model\n",
+    Serial.printf("Model: preferred %s (%s), switch at %u/model  DeepSeek: %s used=%u\n",
                   groqModelName(settings.model), groqModelId(settings.model),
-                  (unsigned)settings.modelSoftLimit);
+                  (unsigned)settings.modelSoftLimit, DEEPSEEK_MODEL,
+                  (unsigned)deepseekTotalUsed());
     Serial.printf("Quota models: %s %u/%u, %s %u/%u, %s %u/%u\n",
                   groqModelName(0), groqModelUsed(0), groqModelLimit(0),
                   groqModelName(1), groqModelUsed(1), groqModelLimit(1),
@@ -2445,7 +2467,7 @@ void setup() {
 
     memoryLoad(mem);
     groqQuotaLoad();
-    mem.dayCount = groqTotalUsed();
+    mem.dayCount = llmTotalUsed(settings);
     historyLoad();
     loadAlertState();
     loadQuestionState();
@@ -2575,7 +2597,7 @@ void loop() {
     // as a fallback when no reset header has been seen).
     if (timeValid) {
         bool hadCapacity = mem.dayCount < settings.dailyBudget &&
-                           groqQuotaHasCapacity(settings.modelSoftLimit);
+                           llmQuotaHasCapacity(settings);
         bool tickChanged = groqQuotaTick(cachedEpoch);
         uint32_t dk = utcDayKey(cachedEpoch);
         bool changed = tickChanged;
@@ -2585,21 +2607,23 @@ void loop() {
             Serial.printf("[day] UTC day %u (per-model server reset timers govern quota)\n",
                           dk);
         }
-        uint16_t total = groqTotalUsed();
+        uint16_t total = llmTotalUsed(settings);
         if (total != mem.dayCount) {
             mem.dayCount = total;
             changed = true;
         }
         bool hasCapacity = mem.dayCount < settings.dailyBudget &&
-                           groqQuotaHasCapacity(settings.modelSoftLimit);
+                           llmQuotaHasCapacity(settings);
         if (changed) {
             memorySave(mem);
             refreshHeader();
-            Serial.printf("[quota] total %u/%u | %s %u/%u | %s %u/%u | %s %u/%u\n",
+            Serial.printf("[quota] total %u/%u (%s) | %s %u/%u | %s %u/%u | %s %u/%u | deepseek %u\n",
                           mem.dayCount, settings.dailyBudget,
+                          providerName(settings.provider),
                           groqModelName(0), groqModelUsed(0), groqModelLimit(0),
                           groqModelName(1), groqModelUsed(1), groqModelLimit(1),
-                          groqModelName(2), groqModelUsed(2), groqModelLimit(2));
+                          groqModelName(2), groqModelUsed(2), groqModelLimit(2),
+                          (unsigned)deepseekTotalUsed());
         }
         if (!hadCapacity && hasCapacity) nextThoughtAt = nowMs + 5000UL;
     }
@@ -2788,13 +2812,8 @@ void loop() {
             lastThoughtText = text;
             lastThoughtMood = mood;
             haveThought = true;
-            int cannedMode = (currentMode == MODE_SCREEN ||
-                              currentMode == MODE_SCENE ||
-                              currentMode == MODE_PRESENCE ||
-                              currentMode == MODE_TRIVIA)
-                                 ? MODE_CALM
-                                 : currentMode;
-            displayStartTyping(text, mood, nowMs, cannedMode);
+            // Dedicated canned sleep screen: message on top, clock, weather/alert.
+            displayStartSleepCanned(text, mood, nowMs);
             displayMoodLed(mood);
             lastThoughtShownAt = nowMs;
             nextCannedAt = nowMs + 55000UL + (esp_random() % 45000UL);

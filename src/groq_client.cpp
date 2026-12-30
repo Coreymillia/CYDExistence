@@ -33,6 +33,10 @@ struct __attribute__((packed)) StoredModelQuota {
 
 static ModelQuota sQuota[GROQ_MODEL_COUNT];
 
+// Paid DeepSeek request count for the software daily cap (UTC day fallback).
+static uint16_t sDsUsed = 0;
+static uint32_t sDsDayKey = 0;
+
 static uint16_t clampLimit(int v) {
     if (v < 1) return GROQ_MODEL_DAILY_LIMIT;
     if (v > 65535) return 65535;
@@ -57,6 +61,28 @@ const char* groqModelId(int idx) {
     return MODELS[idx].id;
 }
 
+const char* providerName(uint8_t provider) {
+    return provider == PROVIDER_DEEPSEEK ? "DEEPSEEK" : "GROQ";
+}
+
+bool llmHasKey(const Settings& s) {
+    if (s.provider == PROVIDER_DEEPSEEK)
+        return s.deepseekKey.length() > 0;
+    return s.groqKey.length() > 0;
+}
+
+uint16_t deepseekTotalUsed() { return sDsUsed; }
+
+uint16_t llmTotalUsed(const Settings& s) {
+    return s.provider == PROVIDER_DEEPSEEK ? deepseekTotalUsed()
+                                           : groqTotalUsed();
+}
+
+bool llmQuotaHasCapacity(const Settings& s) {
+    if (s.provider == PROVIDER_DEEPSEEK) return sDsUsed < 65535;
+    return groqQuotaHasCapacity(s.modelSoftLimit);
+}
+
 void groqQuotaSave() {
     StoredModelQuota arr[GROQ_MODEL_COUNT];
     for (int i = 0; i < GROQ_MODEL_COUNT; i++) {
@@ -68,7 +94,9 @@ void groqQuotaSave() {
     Preferences p;
     p.begin("quota", false);
     size_t wrote = p.putBytes("gm", arr, sizeof(arr));
-    if (wrote == 0) Serial.println("[quota] WARN save failed");
+    uint64_t dsRec = ((uint64_t)sDsDayKey << 32) | (uint64_t)sDsUsed;
+    size_t wroteDs = p.putULong64("ds", dsRec);
+    if (wrote == 0 || wroteDs == 0) Serial.println("[quota] WARN save failed");
     p.end();
 }
 
@@ -90,11 +118,15 @@ void groqQuotaLoad() {
             }
         }
     }
+    uint64_t dsRec = p.getULong64("ds", 0);
+    sDsDayKey = (uint32_t)(dsRec >> 32);
+    sDsUsed = (uint16_t)(dsRec & 0xFFFF);
     p.end();
-    Serial.printf("[quota] loaded models: %s %u/%u, %s %u/%u, %s %u/%u\n",
+    Serial.printf("[quota] loaded models: %s %u/%u, %s %u/%u, %s %u/%u | deepseek %u\n",
                   groqModelName(0), sQuota[0].used, sQuota[0].limit,
                   groqModelName(1), sQuota[1].used, sQuota[1].limit,
-                  groqModelName(2), sQuota[2].used, sQuota[2].limit);
+                  groqModelName(2), sQuota[2].used, sQuota[2].limit,
+                  (unsigned)sDsUsed);
 }
 
 bool groqQuotaTick(time_t now) {
@@ -123,6 +155,16 @@ bool groqQuotaTick(time_t now) {
             changed = true;
         }
     }
+    if (sDsDayKey == 0) {
+        sDsDayKey = dk;
+        changed = true;
+    } else if (sDsDayKey != dk) {
+        Serial.printf("[quota] deepseek UTC fallback day rollover (%u used -> 0)\n",
+                      (unsigned)sDsUsed);
+        sDsUsed = 0;
+        sDsDayKey = dk;
+        changed = true;
+    }
     if (changed) groqQuotaSave();
     return changed;
 }
@@ -136,6 +178,8 @@ void groqQuotaReset() {
         sQuota[i].resetAt = 0;
         sQuota[i].dayKey = dk;
     }
+    sDsUsed = 0;
+    sDsDayKey = dk;
     groqQuotaSave();
     Serial.println("[quota] all model counters reset");
 }
@@ -318,8 +362,117 @@ static int headerInt(HTTPClient& http, const char* name) {
     return v.toInt();
 }
 
+static void deepseekBumpUsed() {
+    time_t now = time(nullptr);
+    if (now > 1700000000) {
+        uint32_t dk = utcDayKey(now);
+        if (sDsDayKey != dk) {
+            sDsUsed = 0;
+            sDsDayKey = dk;
+        }
+    }
+    if (sDsUsed < 65535) sDsUsed++;
+    groqQuotaSave();
+}
+
+static GroqReply deepseekComplete(const Settings& s, JsonDocument& req,
+                                  size_t promptChars, int maxCompletion) {
+    GroqReply out;
+    if (s.deepseekKey.length() == 0) {
+        out.error = "DeepSeek API key is not configured";
+        return out;
+    }
+    if (WiFi.status() != WL_CONNECTED) {
+        out.error = "WiFi not connected";
+        return out;
+    }
+    time_t nowT = time(nullptr);
+    uint32_t nowEp = nowT > 1700000000 ? (uint32_t)nowT : 0;
+    if (nowEp) groqQuotaTick(nowT);
+
+    int cap = maxCompletion;
+    if (cap > DEEPSEEK_MAX_COMPLETION_TOKENS)
+        cap = DEEPSEEK_MAX_COMPLETION_TOKENS;
+    int maxOut = groqCompletionBudget(promptChars, cap);
+    out.maxCompletion = maxOut;
+
+    JsonObject root = req.as<JsonObject>();
+    root["model"] = DEEPSEEK_MODEL;
+    root["max_tokens"] = maxOut;
+    root.remove("max_completion_tokens");
+    root.remove("reasoning_effort");
+    root.remove("reasoning_format");
+    JsonObject thinking = root["thinking"].to<JsonObject>();
+    thinking["type"] = "disabled";
+
+    String body;
+    serializeJson(req, body);
+
+    WiFiClientSecure client;
+    client.setInsecure();
+    client.setTimeout(20000);
+    HTTPClient http;
+    http.setTimeout(25000);
+    http.setReuse(false);
+    if (!http.begin(client, DEEPSEEK_ENDPOINT)) {
+        out.error = "HTTP begin failed";
+        return out;
+    }
+    http.addHeader("Content-Type", "application/json");
+    http.addHeader("Authorization", "Bearer " + s.deepseekKey);
+    http.addHeader("User-Agent", "CYD-Existence/1.0");
+
+    deepseekBumpUsed();
+    int code = http.POST(body);
+    out.httpCode = code;
+    String payload;
+    if (code > 0) payload = http.getString();
+    http.end();
+    Serial.printf("[deepseek] %s http=%d used=%u/%u\n", DEEPSEEK_MODEL, code,
+                  (unsigned)sDsUsed, 65535U);
+    if (code <= 0) {
+        out.error = "HTTP request failed: " + String(code) + " " +
+                    HTTPClient::errorToString(code);
+        return out;
+    }
+
+    JsonDocument resp;
+    DeserializationError je = deserializeJson(resp, payload);
+    if (je) {
+        out.error = String("JSON parse failed: ") + je.c_str();
+        return out;
+    }
+    if (code != 200) {
+        const char* detail = resp["error"]["message"] | "";
+        String err = "DeepSeek HTTP " + String(code);
+        if (detail && detail[0]) err += String(": ") + detail;
+        out.error = err;
+        return out;
+    }
+    const char* cstr = resp["choices"][0]["message"]["content"] | "";
+    out.finishReason = resp["choices"][0]["finish_reason"] | "";
+    out.content = String(cstr);
+    out.promptTokens = resp["usage"]["prompt_tokens"] | 0UL;
+    out.completionTokens = resp["usage"]["completion_tokens"] | 0UL;
+    out.totalTokens = resp["usage"]["total_tokens"] | 0UL;
+    out.httpCode = 200;
+    out.ok = true;
+    out.modelIndex = -1;
+    out.modelName = DEEPSEEK_MODEL;
+    out.quotaLimit = -1;
+    out.quotaRemaining = -1;
+    Serial.printf("[deepseek] %s ok tokens=%lu (p=%lu c=%lu) finish=%s\n",
+                  DEEPSEEK_MODEL, (unsigned long)out.totalTokens,
+                  (unsigned long)out.promptTokens,
+                  (unsigned long)out.completionTokens,
+                  out.finishReason.length() ? out.finishReason.c_str() : "?");
+    return out;
+}
+
 GroqReply groqComplete(const Settings& s, JsonDocument& req, size_t promptChars,
                        int maxCompletion) {
+    if (s.provider == PROVIDER_DEEPSEEK)
+        return deepseekComplete(s, req, promptChars, maxCompletion);
     GroqReply out;
     if (s.groqKey.length() == 0) {
         out.error = "Groq API key is not configured";

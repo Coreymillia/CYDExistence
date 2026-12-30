@@ -7,6 +7,8 @@ struct Settings {
     String wifiSsid;
     String wifiPass;
     String groqKey;
+    String deepseekKey;        // optional paid provider key (DeepSeek)
+    uint8_t provider = PROVIDER_GROQ;  // 0 = Groq, 1 = DeepSeek
     String wakeTime;
     String sleepTime;
     String tz;

@@ -47,6 +47,15 @@
 #define MIN_MODEL_SOFT_LIMIT 10
 #define MAX_MODEL_SOFT_LIMIT 100
 #define GROQ_MODEL    "openai/gpt-oss-20b"
+
+// ---- optional paid provider (DeepSeek) ------------------------------------
+#define PROVIDER_GROQ 0
+#define PROVIDER_DEEPSEEK 1
+#define PROVIDER_COUNT 2
+#define DEEPSEEK_ENDPOINT "https://api.deepseek.com/chat/completions"
+#define DEEPSEEK_MODEL "deepseek-flash"  // Flash only; thinking disabled below
+// Keep paid requests short so they cannot ramble or block the UI for long.
+#define DEEPSEEK_MAX_COMPLETION_TOKENS 240
 #define GROQ_MAX_COMPLETION_TOKENS 512
 #define CHAT_MAX_COMPLETION_TOKENS 320
 #define TRIVIA_MAX_COMPLETION_TOKENS 360
@@ -170,7 +179,7 @@ static inline int groqCompletionBudget(size_t promptChars,
 #define SET_ROW_H    32
 #define SET_ROW_GAP  36
 #define SET_ROW_COUNT 5
-#define SETTINGS_PAGES 8
+#define SETTINGS_PAGES 9
 
 // Arrow hit zones inside an adjustable settings row (offsets from SET_ROW_X)
 #define SET_ARROW_LEFT_OFF  242
