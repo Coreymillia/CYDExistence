@@ -27,6 +27,7 @@ struct Settings {
     bool clockChime = true;    // local hourly clock chime
     bool pauseGroq = false;    // manual pause of Groq requests
     bool playback = true;      // replay older history while waiting
+    uint8_t contentSource = CONTENT_CHATBOT;  // chatbot/wiki/jokes/quotes/mix
     String latitude;           // decimal degrees, empty = not set
     String longitude;
 

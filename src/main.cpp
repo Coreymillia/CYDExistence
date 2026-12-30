@@ -15,6 +15,7 @@
 #include "screensaver.h"
 #include "chat.h"
 #include "presence_csi.h"
+#include "content.h"
 
 static Settings settings;
 static Memory mem;
@@ -547,7 +548,8 @@ static void renderMain() {
                                 settings.clock24h, settings.clockSeconds,
                                 settings.clockShowUtc, settings.sleepStyle,
                                 settings.clockChime, settings.pauseGroq,
-                                settings.playback);
+                                settings.playback,
+                                contentSourceName(settings.contentSource));
     } else if (currentMode == MODE_SCREEN) {
         stopSaver();
         refreshHeader();
@@ -1584,10 +1586,20 @@ static bool handleUiTap(int x, int y) {
                 Serial.printf("[playback] %s\n",
                               settings.playback ? "on" : "off");
             }
-        } else {  // page 7: clear conversation
+        } else {  // page 7: clear conversation / content source
             if (row == 0) {
                 chatClearAll();
                 Serial.println("[cmd] conversation cleared");
+            } else if (row == 1 && (leftArrow || rightArrow)) {
+                int idx = settings.contentSource;
+                if (rightArrow)
+                    idx = (idx + 1) % CONTENT_SOURCE_COUNT;
+                else
+                    idx = (idx + CONTENT_SOURCE_COUNT - 1) % CONTENT_SOURCE_COUNT;
+                settings.contentSource = (uint8_t)idx;
+                saveSettings(settings);
+                Serial.printf("[content] source %s\n",
+                              contentSourceName(settings.contentSource));
             }
         }
         renderMain();
@@ -1713,12 +1725,32 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
     }
 
     // Pause CSI while HTTPS is in flight: the CYD has one radio and this
-    // keeps Groq requests on a clean connection; resume afterwards in Mode 7.
+    // keeps content fetches and Groq requests on a clean connection; resume
+    // afterwards in Mode 7.
     bool csiWas = presenceCsiRunning();
     if (csiWas) presenceCsiStop();
+
+    String contentPrompt;
+    uint8_t contentKind = CONTENT_CHATBOT;
+    if (!demo && settings.contentSource != CONTENT_CHATBOT) {
+        uint8_t want = contentResolveSource(settings.contentSource);
+        ContentItem item;
+        String fetchErr;
+        if (contentFetch(want, item, fetchErr)) {
+            contentPrompt = contentPromptBlock(item);
+            contentKind = item.kind;
+            Serial.printf("[content] %s: %s\n",
+                          contentSourceName(item.kind), item.title.c_str());
+        } else {
+            Serial.printf("[content] %s fetch failed: %s; using chatbot\n",
+                          contentSourceName(want), fetchErr.c_str());
+        }
+    }
+
     BrainReply r = think(settings, mem, category, t, tValid, uptime,
                          firstThoughtThisBoot, rssi, ESP.getFreeHeap(),
-                         WiFi.status() == WL_CONNECTED, weatherLine, qline);
+                         WiFi.status() == WL_CONNECTED, weatherLine, qline,
+                         contentPrompt, contentKind);
     if (csiWas && currentMode == MODE_PRESENCE && !asleep &&
         WiFi.status() == WL_CONNECTED) {
         if (r.ok) {
@@ -1872,6 +1904,8 @@ static void printStatus(uint32_t nowMs) {
     Serial.printf("Mood: %s  pending touches: %u  last thoughts: %u  history: %d\n",
                   mem.mood[0] ? mem.mood : "(none)", mem.pendingTouches,
                   mem.lastCount, historyCount());
+    Serial.printf("Content source: %s\n",
+                  contentSourceName(settings.contentSource));
     Serial.printf("CSI diagnostic: %s\n",
                   presenceCsiRunning() ? "running" : "off");
     Serial.printf("Chat thread: open=%s waiting=%s topic=%s\n",

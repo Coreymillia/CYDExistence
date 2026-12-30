@@ -168,12 +168,20 @@ static inline int groqCompletionBudget(size_t promptChars,
 #define SETUP_SKIP_W     148
 
 // Persistent memory limits
-#define MAX_THOUGHT_CHARS 240
+#define MAX_THOUGHT_CHARS 360
 #define MAX_WONDER_CHARS  90
 #define RECENT_THOUGHTS   3
 #define MAX_WONDERS       3
 #define WONDER_TTL_THOUGHTS 10
 #define ALERT_MAX_PER_DAY 2
+
+// Content source (independent of display mode)
+#define CONTENT_CHATBOT    0
+#define CONTENT_WIKI       1
+#define CONTENT_JOKES      2
+#define CONTENT_QUOTES     3
+#define CONTENT_MIX        4
+#define CONTENT_SOURCE_COUNT 5
 
 // Modes
 #define MODE_CALM  1

@@ -37,6 +37,7 @@ Settings loadSettings() {
     s.clockChime = p.getBool("chime", true);
     s.pauseGroq = p.getBool("pauseG", false);
     s.playback = p.getBool("play", true);
+    s.contentSource = p.getUChar("src", CONTENT_CHATBOT);
     s.latitude = p.getString("lat", "");
     s.longitude = p.getString("lon", "");
     p.end();
@@ -46,6 +47,7 @@ Settings loadSettings() {
     if (s.textColor >= 8) s.textColor = DEF_TEXT_COLOR;
     if (s.scrollSpeed > 2) s.scrollSpeed = 1;
     if (s.sleepStyle > 2) s.sleepStyle = 2;
+    if (s.contentSource >= CONTENT_SOURCE_COUNT) s.contentSource = CONTENT_CHATBOT;
     bool budgetMigrated = false;
     if (budgetRev < 1) {
         // Version 1 raised the software cap from 75 to the full free-tier 100.
@@ -94,6 +96,7 @@ void saveSettings(const Settings& s) {
     p.putBool("chime", s.clockChime);
     p.putBool("pauseG", s.pauseGroq);
     p.putBool("play", s.playback);
+    p.putUChar("src", s.contentSource);
     p.putString("lat", s.latitude);
     p.putString("lon", s.longitude);
     p.end();

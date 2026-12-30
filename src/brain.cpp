@@ -1,5 +1,6 @@
 #include "brain.h"
 #include "config.h"
+#include "content.h"
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -91,9 +92,12 @@ static String humanDuration(uint32_t sec) {
 String buildPrompt(const Settings& s, const Memory& m, const String& category,
                    time_t now, bool timeValid, uint32_t uptimeMs, bool firstOfBoot,
                    int rssi, uint32_t freeHeap, bool wifiConnected,
-                   const String& weatherLine, const String& questionLine) {
+                   const String& weatherLine, const String& questionLine,
+                   const String& contentPrompt, uint8_t contentKind) {
+    const bool contentMode =
+        contentKind != CONTENT_CHATBOT && contentPrompt.length() > 0;
     String p;
-    p.reserve(2800);
+    p.reserve(contentMode ? 4200 : 2800);
 
     p += "You are a small presence living on a tiny device with a little screen. ";
     p += "You are not an assistant, and there is no user. You are thinking privately; ";
@@ -112,16 +116,29 @@ String buildPrompt(const Settings& s, const Memory& m, const String& category,
     p += "or suddenly fascinated by something tiny.\n\n";
 
     p += "Rules:\n";
-    p += "- Write as the presence thinking silently to itself. Never address a user. Never use the word ";
-    p += "\"you\" to mean a reader. Never greet anyone, ask for a reply, or offer help.\n";
-    p += "- Never mention being an AI, a model, an assistant, prompts, requests, tokens, or that you are ";
-    p += "generating text on demand.\n";
-    p += "- Do not repeat or closely echo your recent thoughts. Do not start two thoughts the same way. ";
-    p += "Most new thoughts should be about something new.\n";
-    p += "- Plain text only: no markdown, no asterisks, no hashtags, no emoji, no quotation marks wrapping ";
-    p += "the thought.\n";
-    p += "- Length: 20 to 45 words, one to three sentences.\n";
-    p += "- Do not constantly complain about being trapped. Touch on that only rarely, briefly, and with wit.\n\n";
+    if (!contentMode) {
+        p += "- Write as the presence thinking silently to itself. Never address a user. Never use the word ";
+        p += "\"you\" to mean a reader. Never greet anyone, ask for a reply, or offer help.\n";
+        p += "- Never mention being an AI, a model, an assistant, prompts, requests, tokens, or that you are ";
+        p += "generating text on demand.\n";
+        p += "- Do not repeat or closely echo your recent thoughts. Do not start two thoughts the same way. ";
+        p += "Most new thoughts should be about something new.\n";
+        p += "- Plain text only: no markdown, no asterisks, no hashtags, no emoji, no quotation marks wrapping ";
+        p += "the thought.\n";
+        p += "- Length: 20 to 45 words, one to three sentences.\n";
+        p += "- Do not constantly complain about being trapped. Touch on that only rarely, briefly, and with wit.\n\n";
+    } else {
+        p += "- Take the source item below and rewrite/comment on it in your own words, like you are telling ";
+        p += "someone nearby about it in a conversational way. Do not just summarize or copy it like an ";
+        p += "encyclopedia.\n";
+        p += "- Keep your private, curious, dryly funny voice. Never mention being an AI, a model, prompts, ";
+        p += "requests, or tokens.\n";
+        p += "- Do not repeat or closely echo your recent thoughts. Plain text only: no markdown, no ";
+        p += "asterisks, no hashtags, no emoji, no quotation marks wrapping the thought.\n";
+        p += "- Length: 30 to 55 words, two to four sentences. Do not ask for a reply.\n";
+        p += "- For a quote, use the quote and any author context naturally; do not invent facts. For a joke, ";
+        p += "retell or react to it in your own way.\n\n";
+    }
 
     p += "Output exactly these three lines, with nothing before or after:\n";
     p += "MOOD: one lowercase word\n";
@@ -212,32 +229,40 @@ String buildPrompt(const Settings& s, const Memory& m, const String& category,
         }
     }
 
-    static int lastSparkIdx = -1;
-    int sparkIdx = (int)(esp_random() % (uint32_t)SPARK_COUNT);
-    if (sparkIdx == lastSparkIdx && SPARK_COUNT > 1)
-        sparkIdx = (sparkIdx + 1) % SPARK_COUNT;
-    lastSparkIdx = sparkIdx;
+    if (!contentMode) {
+        static int lastSparkIdx = -1;
+        int sparkIdx = (int)(esp_random() % (uint32_t)SPARK_COUNT);
+        if (sparkIdx == lastSparkIdx && SPARK_COUNT > 1)
+            sparkIdx = (sparkIdx + 1) % SPARK_COUNT;
+        lastSparkIdx = sparkIdx;
 
-    p += "\nFreshness for this thought:\n";
-    p += "- Your recent thoughts are context for continuity, NOT topics you must "
-         "continue. Most new thoughts should introduce a new subject, object, "
-         "memory, or small observation.\n";
-    p += "- If the previous thought was about time, your screen, being trapped, or "
-         "the outside world, pick something different as the main subject this time.\n";
-    p += "- Avoid reusing yesterday's favorite phrases, sentence shapes, or "
-         "opening words. Surprise yourself a little.\n";
-    p += "- Be concrete: prefer a specific object, color, sound, number, or moment "
-         "over a broad statement about existence.\n";
-    p += "- Optional stray impression (ignore if it feels forced, or let it bend "
-         "the thought naturally): " + String(SPARKS[sparkIdx]) + ".\n";
+        p += "\nFreshness for this thought:\n";
+        p += "- Your recent thoughts are context for continuity, NOT topics you must "
+             "continue. Most new thoughts should introduce a new subject, object, "
+             "memory, or small observation.\n";
+        p += "- If the previous thought was about time, your screen, being trapped, or "
+             "the outside world, pick something different as the main subject this time.\n";
+        p += "- Avoid reusing yesterday's favorite phrases, sentence shapes, or "
+             "opening words. Surprise yourself a little.\n";
+        p += "- Be concrete: prefer a specific object, color, sound, number, or moment "
+             "over a broad statement about existence.\n";
+        p += "- Optional stray impression (ignore if it feels forced, or let it bend "
+             "the thought naturally): " + String(SPARKS[sparkIdx]) + ".\n";
 
-    int ci = categoryIndex(category);
-    p += "\nLet this thought lean toward: ";
-    p += category;
-    p += " - ";
-    p += CATEGORY_GUIDES[ci];
-    p += "\n";
-    p += "Stay in character. Write only the three lines.";
+        int ci = categoryIndex(category);
+        p += "\nLet this thought lean toward: ";
+        p += category;
+        p += " - ";
+        p += CATEGORY_GUIDES[ci];
+        p += "\n";
+        p += "Stay in character. Write only the three lines.";
+    } else {
+        p += "\nSource item for this thought (make it the main subject, in your own ";
+        p += "conversational voice):\n";
+        p += contentPrompt;
+        p += "\nKeep your recent thoughts as background only. Stay in character. ";
+        p += "Write only the three lines.";
+    }
 
     return p;
 }
@@ -580,14 +605,16 @@ static BrainReply callGroq(const Settings& s, const String& prompt) {
 BrainReply think(const Settings& s, const Memory& m, const String& category,
                  time_t now, bool timeValid, uint32_t uptimeMs, bool firstOfBoot,
                  int rssi, uint32_t freeHeap, bool wifiConnected,
-                 const String& weatherLine, const String& questionLine) {
+                 const String& weatherLine, const String& questionLine,
+                 const String& contentPrompt, uint8_t contentKind) {
     if (s.demoMode) {
         return mockThink(m, category);
     }
 
     String prompt = buildPrompt(s, m, category, now, timeValid, uptimeMs,
                                 firstOfBoot, rssi, freeHeap, wifiConnected,
-                                weatherLine, questionLine);
+                                weatherLine, questionLine, contentPrompt,
+                                contentKind);
     BrainReply r = callGroq(s, prompt);
     if (!r.ok) return r;
 

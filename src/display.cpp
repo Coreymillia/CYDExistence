@@ -844,7 +844,7 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                              bool clock24On, bool clockSecOn,
                              bool clockUtcOn, uint8_t sleepStyle,
                              bool clockChimeOn, bool pauseGroqOn,
-                             bool playbackOn) {
+                             bool playbackOn, const String& contentSource) {
     displayStop();
     gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
 
@@ -913,12 +913,16 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
     } else {
         drawActionRow(SET_ROW_Y + 0 * SET_ROW_GAP, "CLEAR CONVERSATION",
                       String(">"));
+        drawAdjustRow(SET_ROW_Y + 1 * SET_ROW_GAP, "SOURCE",
+                      contentSource, false);
         gfx->setTextSize(1);
         gfx->setTextColor(BTN_BORDER);
-        gfx->setCursor(14, 84);
-        gfx->print("Clears chat history and the open thread.");
-        gfx->setCursor(14, 98);
-        gfx->print("Generated thought history is kept.");
+        gfx->setCursor(14, 116);
+        gfx->print("CHATBOT / WIKI / JOKES / QUOTES / MIX");
+        gfx->setCursor(14, 130);
+        gfx->print("Groq rewrites fetched items in Mote's voice.");
+        gfx->setCursor(14, 144);
+        gfx->print("Clear removes chat history and open thread.");
         gfx->setTextSize(2);
     }
     drawSettingsBottomBar();

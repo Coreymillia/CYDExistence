@@ -226,6 +226,28 @@ SEND):
   opens Settings. Chat pauses scheduled thoughts, chimes, alerts, savers, and
   the sleep window closes chat.
 
+### Content source rewriter (WIKI / JOKES / QUOTES / MIX)
+Settings → Page 7 → SOURCE changes what scheduled thoughts are based on:
+
+- **CHATBOT** — default private-thought prompt.
+- **WIKI** — fetches a random Wikipedia summary from Wikipedia's free REST
+  API (`en.wikipedia.org/api/rest_v1/page/random/summary`) and asks Groq to
+  rewrite/comment on it in Mote's conversational voice.
+- **JOKES** — fetches a random dad joke from `icanhazdadjoke.com` and asks
+  Groq to retell/react to it in character.
+- **QUOTES** — fetches a random quote + author from `zenquotes.io`, optionally
+  looks up a short Wikipedia summary for the author as grounded context, then
+  asks Groq to weave quote + context naturally without inventing facts.
+- **MIX** — rotates non-repeating between WIKI / JOKES / QUOTES each thought.
+
+External fetches are free HTTPS calls (no Groq quota). The rewrite uses the
+same daily request budget and 2,000-token cap as normal thoughts; source
+facts are bounded (~560 chars wiki extract, ~280 chars author context) and
+content thoughts are allowed 30–55 words stored up to 360 chars. If a source
+fetch fails, the device logs `[content] … using chatbot` and falls back to a
+normal private thought so it keeps running offline/outage-safe. Results still
+flow through mood/history/playback/scene exactly like normal thoughts.
+
 ### Presence check-in (prototype)
 A lightweight open-ended interaction layer triggered by CSI presence events
 while Mode 7 is showing, by the serial command `presence` (simulated), or by a
@@ -436,6 +458,9 @@ Seven pages, with a split **BACK | NEXT** bar at the bottom:
 1. **CLEAR CONVERSATION** — clears the persistent chat history and open
    conversation thread (generated thought history and playback are kept).
    Also available as serial `clearchat`.
+2. **SOURCE** — `<` / `>` cycles **CHATBOT / WIKI / JOKES / QUOTES / MIX**.
+   Applies to generated thoughts in every display mode; the incoming chat
+   window keeps working for conversation.
 
 **BACK** goes to the previous page, or closes settings from page 1. **NEXT**
 cycles pages. The keypad has 0–9, `.`, `-`, DEL, CLR, CANCEL, OK and validates
