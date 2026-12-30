@@ -870,7 +870,7 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                              bool clockUtcOn, uint8_t sleepStyle,
                              bool clockChimeOn, bool pauseGroqOn,
                              bool playbackOn, const String& contentSource,
-                             uint8_t nwsMixPerDay) {
+                             uint8_t nwsMixPerDay, bool sdEnabledOn) {
     displayStop();
     gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
 
@@ -943,13 +943,9 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                       contentSource, false);
         drawActionRow(SET_ROW_Y + 2 * SET_ROW_GAP, "NWS SET",
                       String(nwsMixPerDay) + "/DAY");
-        gfx->setTextSize(1);
-        gfx->setTextColor(BTN_BORDER);
-        gfx->setCursor(14, 148);
-        gfx->print("CHATBOT/WIKI/JOKES/QUOTES/MIX/NWS");
-        gfx->setCursor(14, 160);
-        gfx->print("NWS SET = NWS thoughts/day in MIX (0-100).");
-        gfx->setTextSize(2);
+        drawButtonBox(SET_ROW_X, SET_ROW_Y + 3 * SET_ROW_GAP, SET_ROW_W,
+                      SET_ROW_H, "SD CARD", sdEnabledOn ? "ON" : "OFF",
+                      false, sdEnabledOn);
     }
     drawSettingsBottomBar();
 }

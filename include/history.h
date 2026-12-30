@@ -4,7 +4,7 @@
 
 // Persistent on-device message history (internal flash / NVS, no SD required).
 // Keeps the most recent HISTORY_MAX messages, newest first in RAM.
-#define HISTORY_MAX 16
+#define HISTORY_MAX 12
 
 struct HistoryEntry {
     uint32_t epoch;

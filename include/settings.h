@@ -29,6 +29,7 @@ struct Settings {
     bool playback = true;      // replay older history while waiting
     uint8_t contentSource = CONTENT_CHATBOT;  // chatbot/wiki/jokes/quotes/mix/nws
     uint8_t nwsMixPerDay = DEF_NWS_MIX_PER_DAY;  // NWS uses per day in MIX
+    bool sdEnabled = true;     // optional SD life log
     String latitude;           // decimal degrees, empty = not set
     String longitude;
 

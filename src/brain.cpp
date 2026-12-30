@@ -542,8 +542,9 @@ static BrainReply callGroq(const Settings& s, const String& prompt) {
     JsonObject msg = messages.add<JsonObject>();
     msg["role"] = "user";
     msg["content"] = prompt;
-    req["max_completion_tokens"] =
+    int maxOut =
         groqCompletionBudget(prompt.length(), GROQ_MAX_COMPLETION_TOKENS);
+    req["max_completion_tokens"] = maxOut;
     req["reasoning_effort"] = "low";
     req["reasoning_format"] = "hidden";
 
@@ -600,9 +601,16 @@ static BrainReply callGroq(const Settings& s, const String& prompt) {
     }
 
     const char* cstr = resp["choices"][0]["message"]["content"] | "";
+    const char* finish = resp["choices"][0]["finish_reason"] | "";
     String content(cstr);
     r.totalTokens = resp["usage"]["total_tokens"] | 0UL;
     if (content.length() == 0) {
+        Serial.printf(
+            "[groq] empty content: finish=%s maxOut=%d promptTok=%d "
+            "completionTok=%d totalTok=%lu\n",
+            finish, maxOut, resp["usage"]["prompt_tokens"] | 0,
+            resp["usage"]["completion_tokens"] | 0,
+            (unsigned long)r.totalTokens);
         r.error = "Groq response had no text";
         return r;
     }

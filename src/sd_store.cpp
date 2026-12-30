@@ -13,6 +13,7 @@
 static SPIClass sdSpi(HSPI);
 static bool sdBusBegun = false;
 static bool sdMounted = false;
+static bool sdEnabled = true;
 static bool sdAbsentLogged = false;
 static uint32_t sdNextMountTry = 0;
 static const uint32_t SD_RETRY_MS = 120000UL;
@@ -104,6 +105,7 @@ static void loadRecentFromCard() {
 }
 
 static bool tryMount() {
+    if (!sdEnabled) return false;
     if (!sdBusBegun) {
         sdSpi.begin(18, 19, 23, 5);  // SCK, MISO, MOSI, CS
         sdBusBegun = true;
@@ -129,7 +131,23 @@ static void markLost(const char* reason) {
     Serial.printf("[sd] card lost (%s); continuing without SD\n", reason);
 }
 
+void sdSetEnabled(bool on) {
+    if (on == sdEnabled) return;
+    sdEnabled = on;
+    if (!on) {
+        if (sdMounted) SD.end();
+        sdMounted = false;
+        sdRecentCount = 0;
+        Serial.println("[sd] disabled in settings");
+    } else {
+        sdAbsentLogged = false;
+        sdNextMountTry = millis();
+        Serial.println("[sd] enabled in settings");
+    }
+}
+
 void sdInit() {
+    if (!sdEnabled) return;
     sdNextMountTry = millis();
     if (!tryMount()) {
         sdNextMountTry = millis() + SD_RETRY_MS;
@@ -141,7 +159,7 @@ void sdInit() {
 }
 
 void sdTick() {
-    if (sdMounted) return;
+    if (!sdEnabled || sdMounted) return;
     uint32_t now = millis();
     if ((int32_t)(now - sdNextMountTry) < 0) return;
     sdNextMountTry = now + SD_RETRY_MS;
@@ -151,10 +169,11 @@ void sdTick() {
     }
 }
 
-bool sdReady() { return sdMounted; }
+bool sdReady() { return sdEnabled && sdMounted; }
 
 bool sdLogEvent(const char* type, const String& field1, const String& field2,
                 uint32_t epoch) {
+    if (!sdEnabled) return false;
     if (!sdMounted) {
         if ((int32_t)(millis() - sdNextMountTry) >= 0) sdTick();
         if (!sdMounted) return false;
@@ -210,7 +229,7 @@ static String epochUtc(uint32_t ep) {
 }
 
 String sdLifeContext() {
-    if (sdRecentCount == 0) return "";
+    if (!sdEnabled || sdRecentCount == 0) return "";
     int start = sdRecentCount > 3 ? sdRecentCount - 3 : 0;
     String s;
     s.reserve(700);
@@ -250,6 +269,7 @@ String sdLifeContext() {
 }
 
 String sdStatus() {
+    if (!sdEnabled) return "disabled in settings";
     if (!sdMounted) return "not mounted (optional)";
     char buf[64];
     snprintf(buf, sizeof(buf), "mounted (%u recent log entries)",

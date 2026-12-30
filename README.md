@@ -81,7 +81,7 @@ The top bar is always present during normal operation:
 
 - **◀ back** / **▶ forward** arrows cycle the display mode (persisted in NVS).
   Back also closes the settings screen.
-- **History icon** (three lines) opens the saved message log (last 16
+- **History icon** (three lines) opens the saved message log (last 12
   thoughts, stored in internal flash — no SD card needed). Inside the log:
   ◀ older, ▶ newer, X closes; each entry shows its local time, mood and full
   thought.
@@ -466,7 +466,7 @@ Seven pages, with a split **BACK | NEXT** bar at the bottom:
    with TYPEWRITER ON or OFF. When a genuinely new thought arrives, a small
    mood-colored dot pulses briefly in the empty header gap between the mode
    label and the alert/sleep icons as a subtle new-message cue. Playback only
-   reads local NVS history (16 messages) and makes no Groq requests. While
+   reads local NVS history (12 messages) and makes no Groq requests. While
    asleep, playback is suspended so sleep screensavers keep their normal
    behavior.
 
@@ -482,6 +482,9 @@ Seven pages, with a split **BACK | NEXT** bar at the bottom:
    day should appear in MIX (0–100, default 2). Uses the daily request budget
    to pace them evenly; 0 turns NWS off in MIX, while standalone NWS above
    still uses it for every thought.
+4. **SD CARD** — ON/OFF (default ON). OFF disables mounting, retries and life
+   logging completely; ON attempts an immediate mount. Can be toggled anytime
+   as a safety switch if a card is absent or unreliable.
 
 **BACK** goes to the previous page, or closes settings from page 1. **NEXT**
 cycles pages. The keypad has 0–9, `.`, `-`, DEL, CLR, CANCEL, OK; it validates
@@ -519,9 +522,10 @@ nothing.
 
 Request size: the project enforces a **2,000-token ceiling per request**
 (`GROQ_REQUEST_TOKEN_CAP`). Completion caps are reduced dynamically based on a
-conservative prompt-length estimate (30 chars/token + overhead); current
-private thoughts allow up to 320 completion tokens and chat up to 240, with
-prompts around 1,000–1,400 tokens, keeping each request under ~1,720 tokens.
+prompt-length estimate (~4 chars/token + 64 overhead); private thoughts allow
+up to 512 completion tokens and chat up to 320 so gpt-oss hidden reasoning plus
+the reply fit without empty responses, while the dynamic cap still keeps each
+request under the 2,000-token ceiling.
 This leaves headroom inside the ~200K TPD free limit and spaces requests far
 beyond RPM/TPM limits.
 
@@ -535,7 +539,7 @@ larger memory JSON. Legacy split `d`/`c` and undated `q` records are cleared
 once on upgrade (removing any inflated count left by the old server sync) and
 replaced with dated records. Save failures are logged on serial. The memory
 JSON keeps only the 3 prompt-relevant recent thoughts (the history log still
-keeps 16). The device's local NVS counter is authoritative: Groq's
+keeps 12). The device's local NVS counter is authoritative: Groq's
 `x-ratelimit-*` headers are logged when they disagree (`[quota] server reports
 … keeping local`) but never overwrite the local count. On boot/sync the UTC
 day key is checked; if the stored day is older (including multi-day unplug),
@@ -565,7 +569,7 @@ category comes up before any repeat. Each prompt also includes a random
 "stray impression" (a concrete object/word it may ignore) plus freshness,
 concreteness, and anti-repetition rules near the end of the prompt.
 
-Separately, the last **16** generated messages are kept in NVS (ring buffer,
+Separately, the last **12** generated messages are kept in NVS (ring buffer,
 oldest overwritten) for the on-device history viewer — so if you were away you
 can still read what it said through the day. Sleep-screensaver canned lines are
 not saved in the log.
@@ -594,7 +598,7 @@ THOUGHT: ...
 WONDER: ...
 ```
 
-`THOUGHT` is cleaned, stripped to ASCII, and hard-capped at 240 characters.
+`THOUGHT` is cleaned, stripped to ASCII, and hard-capped at 360 characters.
 `MOOD` drives the text colour and the RGB LED. `WONDER` is added to the
 persistent wonder list. If the model ignores the format, the reply is parsed
 best-effort and still shown.
@@ -620,8 +624,9 @@ best-effort and still shown.
 ## Optional SD card life log (Phase 3)
 The CYD's SD slot is optional and mounted on its own **HSPI bus** (CS 5, SCK
 18, MISO 19, MOSI 23) so it does not touch display/touch pins. If no card is
-present the firmware logs `[sd] no card (optional)` and runs exactly as
-before using NVS; it retries mounting every 2 minutes. Removing the card while
+present or SD CARD is OFF in Settings → Page 7, the firmware logs
+`[sd] no card (optional)` / `[sd] disabled in settings` and runs exactly as
+before using NVS; while enabled it retries mounting every 2 minutes. Removing the card while
 running is also safe: the next failed write logs `[sd] card lost (...)`, closes
 the SD driver, and continues without SD; reinserting it lets the periodic
 retry remount and resume logging with a gap.
@@ -726,4 +731,4 @@ for bench diagnostics.
 - `src/touch_sense.cpp` — XPT2046 polling, coordinates, tap/long-hold detect
 - `src/portal.cpp` — setup AP, WiFi scan, web form, save/skip/close
 - `src/weather.cpp` — NWS active weather alerts HTTPS client (free, no key)
-- `src/history.cpp` — persistent 16-message history ring in NVS
+- `src/history.cpp` — persistent 12-message history ring in NVS

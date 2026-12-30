@@ -3,6 +3,7 @@
 #include <time.h>
 #include <stdlib.h>
 #include <Preferences.h>
+#include <nvs.h>
 #include "config.h"
 #include "settings.h"
 #include "memory.h"
@@ -581,7 +582,7 @@ static void renderMain() {
                                 settings.clockChime, settings.pauseGroq,
                                 settings.playback,
                                 contentSourceName(settings.contentSource),
-                                settings.nwsMixPerDay);
+                                settings.nwsMixPerDay, settings.sdEnabled);
     } else if (currentMode == MODE_SCREEN) {
         stopSaver();
         refreshHeader();
@@ -1676,6 +1677,13 @@ static bool handleUiTap(int x, int y) {
             } else if (row == 2) {
                 openEditor(2);
                 return true;
+            } else if (row == 3) {
+                settings.sdEnabled = !settings.sdEnabled;
+                saveSettings(settings);
+                sdSetEnabled(settings.sdEnabled);
+                if (settings.sdEnabled) sdInit();
+                Serial.printf("[sd] setting %s\n",
+                              settings.sdEnabled ? "on" : "off");
             }
         }
         renderMain();
@@ -2008,6 +2016,13 @@ static void printStatus(uint32_t nowMs) {
     Serial.printf("CSI diagnostic: %s\n",
                   presenceCsiRunning() ? "running" : "off");
     Serial.printf("SD card: %s\n", sdStatus().c_str());
+    nvs_stats_t st;
+    if (nvs_get_stats(nullptr, &st) == ESP_OK) {
+        Serial.printf("NVS: used=%u free=%u total=%u namespaces=%u\n",
+                      (unsigned)st.used_entries, (unsigned)st.free_entries,
+                      (unsigned)st.total_entries,
+                      (unsigned)st.namespace_count);
+    }
     Serial.printf("Chat thread: open=%s waiting=%s topic=%s\n",
                   chatThreadOpen() ? "yes" : "no",
                   chatThreadWaiting() ? "yes" : "no",
@@ -2168,7 +2183,8 @@ void setup() {
     loadAlertState();
     loadQuestionState();
     chatLoad();
-    sdInit();
+    sdSetEnabled(settings.sdEnabled);
+    if (settings.sdEnabled) sdInit();
     Serial.printf("boot #%u, total thoughts: %u, history: %d\n", mem.bootCount,
                   mem.totalThoughts, historyCount());
 

@@ -3,14 +3,15 @@
 #include <Preferences.h>
 
 // History lives in NVS namespace "hist". New compact format: one key per slot
-// ("h00".."h15") holding "epoch|mood|text", plus meta keys "c" (count) and
+// ("h00".."h11") holding "epoch|mood|text", plus meta keys "c" (count) and
 // "n" (next slot). Older firmware used three keys per slot (e00/m00/t00);
 // historyLoad migrates those automatically and frees the extra keys.
 static HistoryEntry ram[HISTORY_MAX];
 static uint8_t ramCount = 0;
 static uint8_t nextSlot = 0;  // NVS ring slot for the next write
-static HistoryEntry loaded[HISTORY_MAX];
-static uint32_t loadedEpoch[HISTORY_MAX];
+static const uint8_t LEGACY_SLOTS = 16;
+static HistoryEntry loaded[LEGACY_SLOTS];
+static uint32_t loadedEpoch[LEGACY_SLOTS];
 
 static void copyField(char* dst, size_t cap, const String& src) {
     String t = src;
@@ -84,18 +85,30 @@ void historyLoad() {
     Preferences p;
     p.begin("hist", true);
     uint8_t count = p.getUChar("c", 0);
-    nextSlot = p.getUChar("n", 0);
-    if (count > HISTORY_MAX) count = HISTORY_MAX;
-    if (nextSlot >= HISTORY_MAX) nextSlot = 0;
+    uint8_t oldNext = p.getUChar("n", 0);
+    if (count > LEGACY_SLOTS) count = LEGACY_SLOTS;
+    if (oldNext >= LEGACY_SLOTS) oldNext = 0;
 
-    bool wasLegacy = false;
     bool anyLegacy = false;
-    uint8_t nLoaded = 0;
+    bool oldFormat = count > HISTORY_MAX || oldNext >= HISTORY_MAX;
+    for (uint8_t s = HISTORY_MAX; s < LEGACY_SLOTS; s++) {
+        if (p.isKey(keyFor('h', s).c_str())) oldFormat = true;
+    }
+    for (uint8_t s = 0; s < LEGACY_SLOTS; s++) {
+        if (p.isKey(keyFor('e', s).c_str()) ||
+            p.isKey(keyFor('m', s).c_str()) ||
+            p.isKey(keyFor('t', s).c_str())) {
+            anyLegacy = true;
+            oldFormat = true;
+            break;
+        }
+    }
 
+    uint8_t nLoaded = 0;
     if (count > 0) {
         for (uint8_t i = 0; i < count; i++) {
-            int slot = ((int)nextSlot - 1 - (int)i) % HISTORY_MAX;
-            if (slot < 0) slot += HISTORY_MAX;
+            int slot = ((int)oldNext - 1 - (int)i) % LEGACY_SLOTS;
+            if (slot < 0) slot += LEGACY_SLOTS;
             HistoryEntry e;
             bool leg = false;
             if (readSlot(p, (uint8_t)slot, e, leg)) {
@@ -110,7 +123,7 @@ void historyLoad() {
     if (nLoaded == 0) {
         // Meta missing/corrupt or old historyClear only zeroed the count:
         // recover any intact slot entries and order by epoch.
-        for (uint8_t slot = 0; slot < HISTORY_MAX; slot++) {
+        for (uint8_t slot = 0; slot < LEGACY_SLOTS; slot++) {
             HistoryEntry e;
             bool leg = false;
             if (!readSlot(p, slot, e, leg)) continue;
@@ -132,14 +145,39 @@ void historyLoad() {
             loaded[j + 1] = e;
             loadedEpoch[j + 1] = ep;
         }
-        count = nLoaded;
         nextSlot = (uint8_t)(nLoaded % HISTORY_MAX);
+        oldFormat = true;
         Serial.printf("[hist] recovered %u entries from intact slots\n",
                       nLoaded);
     }
     p.end();
 
-    if (anyLegacy && nLoaded > 0) migrateToCompact(nLoaded);
+    if (nLoaded > HISTORY_MAX) nLoaded = HISTORY_MAX;
+    if (oldFormat && nLoaded > 0) {
+        migrateToCompact(nLoaded);
+    } else if (oldFormat && nLoaded == 0) {
+        Preferences w;
+        w.begin("hist", false);
+        w.clear();
+        w.putUChar("c", 0);
+        w.putUChar("n", 0);
+        w.end();
+        nextSlot = 0;
+        Serial.println("[hist] cleared stale history keys");
+    } else {
+        nextSlot = oldNext < HISTORY_MAX ? oldNext : 0;
+        if (anyLegacy) {
+            Preferences w;
+            w.begin("hist", false);
+            for (uint8_t s = 0; s < LEGACY_SLOTS; s++) {
+                w.remove(keyFor('e', s).c_str());
+                w.remove(keyFor('m', s).c_str());
+                w.remove(keyFor('t', s).c_str());
+                if (s >= HISTORY_MAX) w.remove(keyFor('h', s).c_str());
+            }
+            w.end();
+        }
+    }
 
     for (uint8_t i = 0; i < nLoaded && i < HISTORY_MAX; i++)
         ram[ramCount++] = loaded[i];

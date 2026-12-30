@@ -327,8 +327,9 @@ ChatReply chatSend(const Settings& s, const Memory& m, const String& userText,
     size_t promptChars = instructions.length() + msg.length();
     for (int i = 0; i < chatCount; i++)
         promptChars += strlen(chatText[i]);
-    req["max_completion_tokens"] =
+    int maxOut =
         groqCompletionBudget(promptChars, CHAT_MAX_COMPLETION_TOKENS);
+    req["max_completion_tokens"] = maxOut;
     req["reasoning_effort"] = "low";
     req["reasoning_format"] = "hidden";
 
@@ -380,8 +381,14 @@ ChatReply chatSend(const Settings& s, const Memory& m, const String& userText,
         return out;
     }
     const char* cstr = resp["choices"][0]["message"]["content"] | "";
+    const char* finish = resp["choices"][0]["finish_reason"] | "";
     String reply = cleanAscii(String(cstr), 190);
     if (reply.length() == 0) {
+        Serial.printf(
+            "[groq] chat empty content: finish=%s maxOut=%d promptTok=%d "
+            "completionTok=%d\n",
+            finish, maxOut, resp["usage"]["prompt_tokens"] | 0,
+            resp["usage"]["completion_tokens"] | 0);
         out.error = "Groq reply was empty";
         return out;
     }

@@ -39,6 +39,7 @@ Settings loadSettings() {
     s.playback = p.getBool("play", true);
     s.contentSource = p.getUChar("src", CONTENT_CHATBOT);
     s.nwsMixPerDay = p.getUChar("nws", DEF_NWS_MIX_PER_DAY);
+    s.sdEnabled = p.getBool("sd", true);
     s.latitude = p.getString("lat", "");
     s.longitude = p.getString("lon", "");
     p.end();
@@ -101,6 +102,7 @@ void saveSettings(const Settings& s) {
     p.putBool("play", s.playback);
     p.putUChar("src", s.contentSource);
     p.putUChar("nws", s.nwsMixPerDay);
+    p.putBool("sd", s.sdEnabled);
     p.putString("lat", s.latitude);
     p.putString("lon", s.longitude);
     p.end();

@@ -42,19 +42,18 @@
 #define GROQ_ENDPOINT "https://api.groq.com/openai/v1/chat/completions"
 #define GROQ_DAILY_LIMIT 100
 #define GROQ_MODEL    "openai/gpt-oss-20b"
-#define GROQ_MAX_COMPLETION_TOKENS 320
-#define CHAT_MAX_COMPLETION_TOKENS 240
+#define GROQ_MAX_COMPLETION_TOKENS 512
+#define CHAT_MAX_COMPLETION_TOKENS 320
 // Project-wide ceiling for a single Groq request (prompt + completion).
-// Completion caps are reduced when the prompt is large.
+// Completion caps are reduced when the prompt is large. The estimate allows
+// enough completion tokens for gpt-oss hidden reasoning as well as the reply.
 #define GROQ_REQUEST_TOKEN_CAP 2000
 static inline int groqCompletionBudget(size_t promptChars,
                                        int configuredMax) {
-    // Conservative estimate for plain ASCII chat text: ~3 chars per token
-    // plus message/JSON overhead.
-    int promptEst = (int)(promptChars / 3) + 48;
+    int promptEst = (int)(promptChars / 4) + 64;
     int avail = GROQ_REQUEST_TOKEN_CAP - promptEst;
     if (avail > configuredMax) avail = configuredMax;
-    if (avail < 96) avail = 96;
+    if (avail < 128) avail = 128;
     return avail;
 }
 
