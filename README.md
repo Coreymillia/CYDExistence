@@ -89,6 +89,9 @@ The top bar is always present during normal operation:
   tap to open it.
 - **Chat bubble** opens the chat screen with the on-screen QWERTY keyboard
   (hidden while sleeping).
+- **Refresh icon** (circular arrow in the gap after the mode label) replays
+  the latest generated thought from the top and resets playback to start over
+  from newest history entry (history index 0).
 - Centre shows a compact **M1**…**M7** mode tag, or **S1/7**…**S7/7** in
   settings.
 - **Request counter** right of centre shows requests used over the free-tier
@@ -351,6 +354,9 @@ local and makes zero extra Groq requests; switching to Mode 6 shows the latest
 thought in static paged form, then begins replaying after the pause. Mote's
 mouth animates by repainting only the small visor mouth patch, while body
 redraws happen only for breathing/blink changes, keeping the scene smooth.
+At the bottom right under the window, small yellow text shows the countdown to
+the next thought (`NEXT THOUGHT IN 12 MIN`, `NEXT THOUGHT IN <1 MIN`, or
+`GROQ REQUESTS ARE PAUSED`), updated live from the scheduler.
 
 ### Mode 7 — Presence session (returns to Mode 6)
 Mode 7 is a temporary presence-check session on the living Window scene — Mote

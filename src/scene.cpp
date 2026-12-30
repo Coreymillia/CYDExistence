@@ -85,6 +85,9 @@ static uint32_t lastMugDraw = 0;
 static bool scenePresenceSignal = false;
 static bool sceneWaveDrawn = false;
 static uint32_t lastWaveDraw = 0;
+static String sceneNextText;
+static String sceneFooterLast;
+static bool sceneFooterDirty = true;
 
 // ---- window sky state ------------------------------------------------------
 enum SkyPeriod : uint8_t { PERIOD_NIGHT = 0, PERIOD_DAWN, PERIOD_DAY, PERIOD_DUSK };
@@ -612,6 +615,27 @@ static void drawWindowScene(uint32_t now) {
                           SKY_H);
 }
 
+static void drawSceneFooter() {
+    Arduino_GFX* g = tft();
+    g->fillRect(146, 212, 174, 18, S_FLOOR);
+    if (sceneNextText.length() == 0) return;
+    String s = sceneNextText;
+    if (s.indexOf("under a minute") >= 0)
+        s = "Next thought in <1 min";
+    s.toUpperCase();
+    if (s.length() > 24) s = s.substring(0, 24);
+    int w = (int)s.length() * 6;
+    int x = 146 + (174 - w) / 2;
+    if (x < 148) x = 148;
+    g->setTextSize(1);
+    g->setTextColor(RGB565(255, 220, 90));
+    g->setCursor(x, 217);
+    g->print(s);
+    g->setTextSize(2);
+    sceneFooterLast = sceneNextText;
+    sceneFooterDirty = false;
+}
+
 static void drawMug(uint32_t now) {
     Arduino_GFX* g = tft();
     redrawBackdrop(MUG_X0, MUG_Y0, MUG_W, MUG_H);
@@ -1084,6 +1108,7 @@ static void drawSceneBackground(uint32_t now) {
         drawAntennaWaves(now, 0);
     }
     g->setTextSize(2);
+    drawSceneFooter();
 }
 
 // ---- public API ------------------------------------------------------------
@@ -1164,6 +1189,9 @@ void sceneUpdate(uint32_t now) {
         lastMugDraw = now;
         drawMug(now);
     }
+    if (sceneFooterDirty || sceneNextText != sceneFooterLast) {
+        drawSceneFooter();
+    }
     if (scenePresenceSignal || sceneWaveDrawn) {
         if (lastWaveDraw == 0 || now - lastWaveDraw >= 140UL) {
             lastWaveDraw = now;
@@ -1196,6 +1224,12 @@ void sceneSetWeather(bool valid, const String& kind) {
         sceneCond = c;
         sceneWindowDirty = true;
     }
+}
+
+void sceneSetNextThoughtText(const String& text) {
+    if (text == sceneNextText) return;
+    sceneNextText = text;
+    sceneFooterDirty = true;
 }
 
 void sceneSetPresenceSignal(bool on) {

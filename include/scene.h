@@ -12,3 +12,4 @@ void sceneSetOneShot(bool on);
 bool sceneTakePlaybackDue();
 void sceneSetWeather(bool valid, const String& kind);
 void sceneSetPresenceSignal(bool on);
+void sceneSetNextThoughtText(const String& text);

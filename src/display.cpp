@@ -199,7 +199,7 @@ static int8_t newHintPhase = -1;
 
 static void clearNewHintDot() {
     if (newHintDrawn) {
-        gfx->fillRect(178, 11, 9, 7, bgColor);
+        gfx->fillRect(156, 22, 9, 5, bgColor);
         newHintDrawn = false;
     }
     newHintPhase = -1;
@@ -223,9 +223,9 @@ static void updateNewThoughtHint(uint32_t now) {
     }
     int phase = (int)((now - newHintStart) / 320UL) % 3;
     if (phase == newHintPhase) return;
-    if (newHintDrawn) gfx->fillRect(178, 11, 9, 7, bgColor);
+    if (newHintDrawn) gfx->fillRect(156, 22, 9, 5, bgColor);
     newHintPhase = (int8_t)phase;
-    gfx->fillCircle(182, 14, phase == 0 ? 2 : 1, newHintColor);
+    gfx->fillCircle(160, 24, phase == 0 ? 2 : 1, newHintColor);
     newHintDrawn = true;
 }
 
@@ -651,6 +651,29 @@ void displayLedOff() {
 }
 
 // ---- header ----------------------------------------------------------------
+static void drawRefreshIcon(int cx, int cy, uint16_t c) {
+    const float start = 0.61f;   // ~35 deg
+    const float end = 5.32f;     // ~305 deg (270 deg sweep, gap upper-right)
+    int px = 0, py = 0;
+    for (int i = 0; i <= 10; i++) {
+        float a = start + (end - start) * (float)i / 10.0f;
+        int x = cx + (int)(cosf(a) * 6.0f);
+        int y = cy + (int)(sinf(a) * 6.0f);
+        if (i > 0) gfx->drawLine(px, py, x, y, c);
+        px = x;
+        py = y;
+    }
+    // Arrowhead at the end of the sweep, pointing clockwise.
+    const float tang = 0.9f;
+    int tx = (int)(-sinf(end) * 4.0f);
+    int ty = (int)(cosf(end) * 4.0f);
+    int rx = (int)(cosf(end) * 3.0f);
+    int ry = (int)(sinf(end) * 3.0f);
+    (void)tang;
+    gfx->fillTriangle(px + tx, py + ty, px + rx, py + ry, px - rx, py - ry,
+                      c);
+}
+
 static void drawGear(int cx, int cy, uint16_t c) {
     for (int i = 0; i < 8; i++) {
         float a = (float)i * 3.14159265f / 4.0f;
@@ -696,6 +719,8 @@ void displayDrawHeader(int mode, bool settingsActive, int settingsPage,
             gfx->fillCircle(134, 13, 1, bgColor);
             gfx->fillCircle(139, 13, 1, bgColor);
         }
+        // refresh/replay latest icon
+        drawRefreshIcon(181, 14, sleeping ? HDR_LINE : HDR_ICON);
     }
 
     char label[20];
@@ -2323,6 +2348,7 @@ static String clockNextText;
 
 void displaySetNextThoughtText(const String& text) {
     clockNextText = text;
+    sceneSetNextThoughtText(text);
 }
 
 static void drawNoticeWrapped(const String& text, int yStart, uint8_t size,

@@ -532,6 +532,36 @@ static int displayViewMode() {
     return currentMode == MODE_PRESENCE ? MODE_SCENE : currentMode;
 }
 
+static void refreshPlaybackNow() {
+    if (asleep) return;
+    String text, mood;
+    if (historyCount() > 0) {
+        const HistoryEntry* e = historyGet(0);
+        if (e) {
+            text = e->text;
+            mood = e->mood;
+        }
+    } else if (haveThought && lastThoughtText.length() > 0) {
+        text = lastThoughtText;
+        mood = lastThoughtMood;
+    }
+    if (text.length() == 0) {
+        Serial.println("[refresh] no thought to replay");
+        return;
+    }
+    lastThoughtText = text;
+    lastThoughtMood = mood;
+    haveThought = true;
+    playbackIndex = 0;
+    transientReplyActive = false;
+    uint32_t nowMs = millis();
+    displayStop();
+    displayStartTyping(text, mood, nowMs, displayViewMode());
+    lastThoughtShownAt = nowMs;
+    setBacklight(255);
+    Serial.printf("[refresh] replay latest (%s)\n", mood.c_str());
+}
+
 static void renderMain() {
     if (editorOpen || historyOpen || questionOpen || chatOpen) return;
     transientReplyActive = false;
@@ -1355,7 +1385,11 @@ static bool handleUiTap(int x, int y) {
         } else if (!settingsOpen && x >= 126 && x < 148) {
             if (!asleep) openChat();
             return true;
-        } else if (weatherValid && weatherHasAlerts && x >= HDR_ALERT_X - 2 &&
+        } else if (!settingsOpen && !asleep && x >= HDR_REFRESH_X &&
+                   x < HDR_REFRESH_X + HDR_REFRESH_W) {
+            refreshPlaybackNow();
+        } else if (weatherValid && weatherHasAlerts &&
+                   x >= HDR_REFRESH_X + HDR_REFRESH_W &&
                    x < HDR_ALERT_X + HDR_ALERT_W + 2) {
             settingsOpen = false;
             settingsPage = 0;

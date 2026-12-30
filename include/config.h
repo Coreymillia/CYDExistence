@@ -76,6 +76,8 @@ static inline int groqCompletionBudget(size_t promptChars,
 #define HDR_SET_X  272
 #define HDR_ALERT_X 188
 #define HDR_ALERT_W 26
+#define HDR_REFRESH_X 172
+#define HDR_REFRESH_W 18
 
 // Question-of-the-day card
 #define Q_BTN_X 10
