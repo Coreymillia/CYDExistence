@@ -46,6 +46,8 @@ Or join the AP from a phone and open `http://192.168.4.1`:
    - **Groq API key**
    - **DeepSeek API key (optional paid provider)** — stored only in device
      flash and used when DeepSeek is selected.
+   - **DeepSeek peak saver checkbox** — optional fallback to the saved Groq
+     model during DeepSeek peak pricing hours.
    - **Wake time** / **Sleep time** (ON/OFF window; default `08:00` / `23:00`)
    - **Thoughts per day** (default `300`, configurable 1–300)
    - **Latitude / Longitude** — US coordinates enable free **NWS active
@@ -433,10 +435,11 @@ The sleep window can use:
   as border-aware savers at dimmed backlight, rotating every 2–20 minutes, with
   the same centered 252×148 text panel showing canned messages.
 - **CANNED** — a dedicated sleep layout with **40 short canned messages** in a
-  large rotation. The canned message is typed at the top of the content area;
-  below it are a live clock (time and date, respecting 24-hour/seconds
-  settings), a visual weather icon with the current NWS temperature/conditions
-  and a short description. When an NWS alert is current, an **NWS ALERT**
+  large rotation. The canned message types out at the top of the content area,
+  holds, and repeats; messages longer than the four-line window scroll
+  line-by-line so the whole message is shown, then loop. Below it are a live
+  clock (time and date, respecting 24-hour/seconds settings), a visual weather
+  icon with the current NWS temperature/conditions and a short description. When an NWS alert is current, an **NWS ALERT**
   banner appears in addition to the small weather display in the lower alert
   area; when no alert is active, the wind line (or `NO ACTIVE ALERTS`) is shown
   there. The same canned layout is used during the canned portion of MIX.
@@ -532,7 +535,7 @@ Nine pages, with a split **BACK | NEXT** bar at the bottom:
 
 **Page 8 / 9**
 1. **MODEL** — `<` / `>` selects the preferred Groq model, cycling
-   **GPT-OSS-20B / GPT-OSS-120B / QWEN3-32B**. Each request starts with the
+   **GPT-OSS-20B / GPT-OSS-120B / QWEN3.8-27B**. Each request starts with the
    preferred model; if it reaches the per-model switch cap or returns HTTP 429,
    the same request automatically fails over to the next model in order.
 2. **SWITCH AT** — `<` / `>` adjusts the per-model request cap in steps of 5
@@ -549,11 +552,15 @@ Nine pages, with a split **BACK | NEXT** bar at the bottom:
 1. **PROVIDER** — `<` / `>` switches between **GROQ** and **DEEPSEEK**.
    Groq uses the preferred model/switch-at/failover behavior on Page 8. DeepSeek
    uses the paid key saved from the setup AP and `deepseek-flash` only.
-2. **DS KEY** — read-only `SET` / `NOT SET` status; tapping it opens the setup
+2. **PEAK SAVER** — ON/OFF (default OFF). When provider is DeepSeek and peak
+   saver is ON, the device automatically uses the last selected Groq model
+   (Page 8, with normal Groq failover) during DeepSeek peak pricing hours:
+   **01:00–04:00 and 06:00–10:00 UTC, Monday–Friday**. Outside those hours it
+   automatically returns to DeepSeek Flash.
+3. **DS KEY** — read-only `SET` / `NOT SET` status; tapping it opens the setup
    AP so the DeepSeek key can be entered/saved.
-3. **DS MODEL** — read-only `DEEPSEEK-FLASH` (thinking is explicitly disabled
-   per request).
-4. **DS CAP** — read-only `240 TOK` per-request completion cap.
+4. **DS MODEL** — read-only `FLASH 240T` (`deepseek-flash`, non-thinking,
+   240-token completion cap).
 
 **BACK** goes to the previous page, or closes settings from page 1. **NEXT**
 cycles pages. The keypad has 0–9, `.`, `-`, DEL, CLR, CANCEL, OK; it validates
@@ -569,7 +576,7 @@ quota (observed 100 requests/day per model):
 
 1. `openai/gpt-oss-20b` — default/primary voice
 2. `openai/gpt-oss-120b` — first failover
-3. `qwen/qwen3-32b` — second failover
+3. `qwen/qwen3.8-27b` — second failover
 
 **Providers:** Groq is the default. The optional paid **DeepSeek** provider
 uses `deepseek-flash` only (never the Pro model), explicitly requests
@@ -577,9 +584,18 @@ non-thinking mode (`thinking: {"type": "disabled"}`), and caps each request at
 `min(callers cap, 240)` completion tokens with the same 2,000-token request
 ceiling. DeepSeek requests use the device's paid key, count against the same
 configured daily software budget, and have their own local persisted daily
-counter (`quota` key `ds`); there is no automatic cross-provider failover —
-switch providers explicitly in Settings → Page 9 or the setup AP. Groq's
-three-model failover below applies whenever provider is Groq.
+counter (`quota` key `ds`); there is no automatic cross-provider failover on
+API errors — switch providers explicitly in Settings → Page 9 or the setup AP.
+Groq's three-model failover below applies whenever provider is Groq.
+
+**DeepSeek peak saver:** when enabled on Page 9 (or the setup AP), a device
+with provider DeepSeek automatically treats the effective provider as Groq
+(the last selected preferred Groq model from Page 8, with normal Groq failover)
+during DeepSeek peak hours — **01:00–04:00 and 06:00–10:00 UTC, Monday–Friday**
+(Chinese public holidays are not tracked) — and switches back to DeepSeek
+Flash automatically outside them. The effective provider change is logged on
+serial, the header counter follows the active provider, and the next scheduled
+thought is gently rescheduled so it can use the newly available provider.
 
 The default strategy is **preferred model with automatic failover**: every
 request starts with the model selected in **Settings → Page 8 → MODEL** (default

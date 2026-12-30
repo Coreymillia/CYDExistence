@@ -30,6 +30,8 @@ const char* groqModelId(int idx);     // Groq API model id
 
 // Provider helpers (Groq free tier or optional paid DeepSeek Flash).
 const char* providerName(uint8_t provider);  // "GROQ" / "DEEPSEEK"
+bool isDeepSeekPeak(time_t now);             // 01-04 / 06-10 UTC weekdays
+uint8_t effectiveProvider(const Settings& s); // applies DeepSeek peak saver
 bool llmHasKey(const Settings& s);
 uint16_t deepseekTotalUsed();
 uint16_t llmTotalUsed(const Settings& s);

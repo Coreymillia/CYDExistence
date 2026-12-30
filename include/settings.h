@@ -9,6 +9,7 @@ struct Settings {
     String groqKey;
     String deepseekKey;        // optional paid provider key (DeepSeek)
     uint8_t provider = PROVIDER_GROQ;  // 0 = Groq, 1 = DeepSeek
+    bool deepseekPeakSaver = false;    // use Groq during DeepSeek peak UTC hours
     String wakeTime;
     String sleepTime;
     String tz;

@@ -186,6 +186,9 @@ static String pageForm(const Settings& cur) {
     h += "<label>Groq API key</label><input type='text' name='key' maxlength='160' value='" +
          htmlEscape(cur.groqKey) + "'>"
          "<div class='hint'>Stored only in the device's flash.</div>";
+    h += String("<label class='chk'><input type='checkbox' name='dssave' ") +
+         (cur.deepseekPeakSaver ? "checked" : "") +
+         "> DeepSeek peak saver (use Groq during 01-04 and 06-10 UTC weekdays)</label>";
     h += "<label>DeepSeek API key (optional paid provider)</label>"
          "<input type='password' name='dskey' maxlength='160' value='" +
          htmlEscape(cur.deepseekKey) + "'>"
@@ -331,6 +334,7 @@ static Settings settingsFromForm(const Settings& base, bool forceDemo) {
     }
     s.clockChime = server.hasArg("chime");
     s.pauseGroq = server.hasArg("pausegroq");
+    s.deepseekPeakSaver = server.hasArg("dssave");
     s.demoMode = forceDemo ? true : server.hasArg("demo");
     s.invertDisplay = server.hasArg("invert");
     s.colorSwap = server.hasArg("rgbswap");

@@ -23,6 +23,7 @@
 
 static Settings settings;
 static Memory mem;
+static uint8_t lastEffectiveProvider = 255;
 
 static uint32_t bootMs = 0;
 static uint32_t lastNtpTry = 0;
@@ -801,7 +802,8 @@ static void renderMain() {
                                 String(groqModelLabel(settings.model)),
                                 settings.modelSoftLimit,
                                 String(providerName(settings.provider)),
-                                settings.deepseekKey.length() > 0);
+                                settings.deepseekKey.length() > 0,
+                                settings.deepseekPeakSaver);
     } else if (currentMode == MODE_SCREEN) {
         stopSaver();
         refreshHeader();
@@ -1922,7 +1924,7 @@ static bool handleUiTap(int x, int y) {
                                   (unsigned)settings.modelSoftLimit);
                 }
             }
-        } else {  // page 9: provider / DeepSeek status
+        } else {  // page 9: provider / peak saver / DeepSeek status
             if (row == 0 && (leftArrow || rightArrow)) {
                 int idx = settings.provider;
                 if (rightArrow)
@@ -1935,6 +1937,12 @@ static bool handleUiTap(int x, int y) {
                 Serial.printf("[provider] %s\n",
                               providerName(settings.provider));
             } else if (row == 1) {
+                settings.deepseekPeakSaver = !settings.deepseekPeakSaver;
+                saveSettings(settings);
+                syncQuotaToMem(true);
+                Serial.printf("[provider] DeepSeek peak saver %s\n",
+                              settings.deepseekPeakSaver ? "on" : "off");
+            } else if (row == 2) {
                 bool res = portalRun(settings);
                 applyPortalResult();
                 if (res) settingsOpen = false;
@@ -2255,6 +2263,11 @@ static void printStatus(uint32_t nowMs) {
                   mem.dayCount, settings.dailyBudget, mem.bootCount,
                   mem.totalThoughts);
     time_t qep = ep;
+    Serial.printf("Provider: selected %s  effective %s  peak saver %s  peak now %s\n",
+                  providerName(settings.provider),
+                  providerName(effectiveProvider(settings)),
+                  settings.deepseekPeakSaver ? "on" : "off",
+                  tv && isDeepSeekPeak(ep) ? "yes" : "no");
     Serial.printf("Model: preferred %s (%s), switch at %u/model  DeepSeek: %s used=%u\n",
                   groqModelName(settings.model), groqModelId(settings.model),
                   (unsigned)settings.modelSoftLimit, DEEPSEEK_MODEL,
@@ -2589,6 +2602,24 @@ void loop() {
                         q.dayKey == curLocalDay);
     } else {
         qPendingIcon = (q.q[0] != '\0' && q.answer < 0);
+    }
+
+    // ---- effective provider (DeepSeek peak saver) ---------------------------
+    {
+        uint8_t effProv = effectiveProvider(settings);
+        if (effProv != lastEffectiveProvider) {
+            if (lastEffectiveProvider != 255) {
+                Serial.printf("[provider] effective %s%s\n",
+                              providerName(effProv),
+                              (settings.provider == PROVIDER_DEEPSEEK &&
+                               settings.deepseekPeakSaver)
+                                  ? " (peak saver)"
+                                  : "");
+                if (!asleep) nextThoughtAt = nowMs + 5000UL;
+                syncQuotaToMem(true);
+            }
+            lastEffectiveProvider = effProv;
+        }
     }
 
     // ---- UTC day / per-model quota reset timers ------------------------------

@@ -54,7 +54,8 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                              const String& modelLabel,
                              uint8_t modelSoftLimit,
                              const String& providerLabel,
-                             bool deepseekKeySet);
+                             bool deepseekKeySet,
+                             bool deepseekPeakSaver);
 void displayDrawEditor(const String& title, const String& value);
 const char* displayEditorKeyLabel(int idx);  // 0..15, row-major
 void displayDrawHistory(const String& text, const String& mood,

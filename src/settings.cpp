@@ -18,6 +18,7 @@ Settings loadSettings() {
     s.groqKey = p.getString("key", "");
     s.deepseekKey = p.getString("dskey", "");
     s.provider = p.getUChar("prov", PROVIDER_GROQ);
+    s.deepseekPeakSaver = p.getBool("dssave", false);
     s.wakeTime = p.getString("wake", DEF_WAKE);
     s.sleepTime = p.getString("sleep", DEF_SLEEP);
     s.tz = p.getString("tz", DEF_TZ);
@@ -91,6 +92,7 @@ void saveSettings(const Settings& s) {
     p.putString("key", s.groqKey);
     p.putString("dskey", s.deepseekKey);
     p.putUChar("prov", s.provider);
+    p.putBool("dssave", s.deepseekPeakSaver);
     p.putString("wake", s.wakeTime);
     p.putString("sleep", s.sleepTime);
     p.putString("tz", s.tz);

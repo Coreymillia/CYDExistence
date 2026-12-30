@@ -875,7 +875,8 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                              const String& modelLabel,
                              uint8_t modelSoftLimit,
                              const String& providerLabel,
-                             bool deepseekKeySet) {
+                             bool deepseekKeySet,
+                             bool deepseekPeakSaver) {
     displayStop();
     gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
 
@@ -964,12 +965,14 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
     } else {
         drawAdjustRow(SET_ROW_Y + 0 * SET_ROW_GAP, "PROVIDER",
                       providerLabel, false);
-        drawActionRow(SET_ROW_Y + 1 * SET_ROW_GAP, "DS KEY",
+        drawButtonBox(SET_ROW_X, SET_ROW_Y + 1 * SET_ROW_GAP, SET_ROW_W,
+                      SET_ROW_H, "PEAK SAVER",
+                      deepseekPeakSaver ? "ON" : "OFF", false,
+                      deepseekPeakSaver);
+        drawActionRow(SET_ROW_Y + 2 * SET_ROW_GAP, "DS KEY",
                       String(deepseekKeySet ? "SET" : "NOT SET"));
-        drawActionRow(SET_ROW_Y + 2 * SET_ROW_GAP, "DS MODEL",
-                      String("DEEPSEEK-FLASH"));
-        drawActionRow(SET_ROW_Y + 3 * SET_ROW_GAP, "DS CAP",
-                      String(DEEPSEEK_MAX_COMPLETION_TOKENS) + " TOK");
+        drawActionRow(SET_ROW_Y + 3 * SET_ROW_GAP, "DS MODEL",
+                      String("FLASH 240T"));
     }
     drawSettingsBottomBar();
 }
@@ -3060,37 +3063,46 @@ static const int SLEEP_CANNED_LAYOUT = 100;
 
 static String sleepCannedText;
 static String sleepCannedMood;
-static String sleepCannedLines[4];
+static String sleepCannedLines[8];
 static int sleepCannedLineCount = 0;
 static int sleepCannedTotalChars = 0;
 static uint16_t sleepCannedReveal = 0;
-static uint8_t sleepCannedSize = 2;
+static int sleepCannedScrollOffset = 0;
+static uint8_t sleepCannedPhase = 0;  // 0 typing, 1 hold, 2 scroll up, 3 hold top
 static uint32_t sleepCannedThinkUntil = 0;
 static uint32_t sleepCannedNextChar = 0;
+static uint32_t sleepCannedHoldUntil = 0;
+static uint32_t sleepCannedScrollNext = 0;
 static String sleepCannedLastClockKey;
 static bool sleepCannedWxDirty = true;
 
 static void drawSleepCannedTextRegion() {
     gfx->fillRect(0, HEADER_H, SCREEN_W, 76, bgColor);
     if (sleepCannedLineCount <= 0) return;
-    int glyphH = 8 * sleepCannedSize;
-    int charW = 6 * sleepCannedSize;
-    int lineH = sleepCannedSize == 2 ? 17 : 10;
-    int top = 30 + (72 - sleepCannedLineCount * lineH) / 2;
-    int remain = (int)sleepCannedReveal;
-    gfx->setTextSize(sleepCannedSize);
+    int first = sleepCannedScrollOffset;
+    if (first < 0) first = 0;
+    if (first > sleepCannedLineCount - 1) first = sleepCannedLineCount - 1;
+    int visible = sleepCannedLineCount - first;
+    if (visible > 4) visible = 4;
+    int top = 30 + (72 - visible * 17) / 2;
+    int charsBefore = 0;
+    for (int i = 0; i < first; i++)
+        charsBefore += sleepCannedLines[i].length();
+    int revealRemaining = (int)sleepCannedReveal - charsBefore;
+    gfx->setTextSize(2);
     gfx->setTextColor(thoughtColor);
-    for (int i = 0; i < sleepCannedLineCount && remain > 0; i++) {
+    for (int j = 0; j < visible; j++) {
+        int i = first + j;
         int len = sleepCannedLines[i].length();
-        int take = len < remain ? len : remain;
-        if (take > 0) {
+        if (revealRemaining > 0 && len > 0) {
+            int take = len < revealRemaining ? len : revealRemaining;
             String part = sleepCannedLines[i].substring(0, take);
-            int tw = take * charW;
+            int tw = take * 12;
             gfx->setCursor((SCREEN_W - tw) / 2,
-                           top + i * lineH + (lineH - glyphH) / 2);
+                           top + j * 17 + (17 - 16) / 2);
             gfx->print(part);
         }
-        remain -= len;
+        revealRemaining -= len;
     }
     gfx->drawFastHLine(14, HEADER_H + 76, 292, HDR_LINE);
 }
@@ -3104,7 +3116,7 @@ static void drawSleepCannedClock(bool force) {
         static const char* MONTHS[] = {"Jan", "Feb", "Mar", "Apr",
                                        "May", "Jun", "Jul", "Aug",
                                        "Sep", "Oct", "Nov", "Dec"};
-        struct tm ltm, gtm;
+        struct tm ltm;
         struct tm* ltp = localtime(&t);
         if (ltp) {
             ltm = *ltp;
@@ -3133,7 +3145,6 @@ static void drawSleepCannedClock(bool force) {
                      DAYS[ltm.tm_wday % 7], MONTHS[ltm.tm_mon % 12],
                      ltm.tm_mday, ltm.tm_year + 1900);
             dateStr = String(dbuf);
-            (void)gtm;
         }
     }
     String key = timeStr + "|" + dateStr;
@@ -3187,7 +3198,6 @@ static void drawSleepCannedWeather() {
     if (detail.length()) {
         gfx->setTextSize(1);
         gfx->setTextColor(haveWx ? HDR_ICON : BTN_BORDER);
-        // two short lines for the current conditions
         String d1 = detail, d2;
         if (d1.length() > 40) {
             int sp = d1.lastIndexOf(' ', 40);
@@ -3230,9 +3240,9 @@ static void drawSleepCannedWeather() {
 static void buildSleepCannedLines(const String& text) {
     sleepCannedLineCount = 0;
     sleepCannedTotalChars = 0;
-    int maxChars = sleepCannedSize == 2 ? 25 : 50;
+    const int maxChars = 25;
     int pos = 0, len = text.length();
-    while (pos < len && sleepCannedLineCount < 4) {
+    while (pos < len && sleepCannedLineCount < 8) {
         while (pos < len && text.charAt(pos) == ' ') pos++;
         if (pos >= len) break;
         int take = len - pos;
@@ -3257,6 +3267,17 @@ static void buildSleepCannedLines(const String& text) {
     }
 }
 
+static void startSleepCannedTyping(uint32_t now) {
+    sleepCannedReveal = 0;
+    sleepCannedScrollOffset = 0;
+    sleepCannedPhase = 0;
+    typingActive = optTypewriter && sleepCannedTotalChars > 0;
+    typingFinished = !typingActive;
+    sleepCannedThinkUntil = now + 300;
+    sleepCannedNextChar = sleepCannedThinkUntil;
+    drawSleepCannedTextRegion();
+}
+
 void displayStartSleepCanned(const String& text, const String& mood,
                              uint32_t now) {
     displayStop();
@@ -3265,17 +3286,25 @@ void displayStartSleepCanned(const String& text, const String& mood,
     thoughtColor = textColorForMood(mood);
     sleepCannedMood = mood;
     sleepCannedText = text;
-    sleepCannedSize = text.length() <= 96 ? 2 : 1;
     buildSleepCannedLines(text);
     sleepCannedReveal = optTypewriter ? 0 : (uint16_t)sleepCannedTotalChars;
+    sleepCannedScrollOffset = 0;
+    sleepCannedPhase = 0;
     sleepCannedThinkUntil = now + 500 + (esp_random() % 500);
     sleepCannedNextChar = sleepCannedThinkUntil;
+    sleepCannedHoldUntil = 0;
+    sleepCannedScrollNext = 0;
     typingActive = optTypewriter && sleepCannedTotalChars > 0;
     typingFinished = !typingActive;
     replayTyping = false;
     blinkingNow = false;
     sleepCannedLastClockKey = "";
     sleepCannedWxDirty = true;
+    if (!optTypewriter && sleepCannedLineCount > 4) {
+        sleepCannedScrollOffset = sleepCannedLineCount - 4;
+        sleepCannedPhase = 1;
+        sleepCannedHoldUntil = now + 2500;
+    }
 
     gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
     drawSleepCannedTextRegion();
@@ -3288,10 +3317,66 @@ static void updateSleepCanned(uint32_t now) {
         if ((int32_t)(now - sleepCannedNextChar) >= 0) {
             sleepCannedReveal++;
             sleepCannedNextChar = now + 35;
+            if (sleepCannedLineCount > 4) {
+                int chars = 0, curLine = 0;
+                for (int i = 0; i < sleepCannedLineCount; i++) {
+                    int len = sleepCannedLines[i].length();
+                    curLine = i;
+                    if ((int)sleepCannedReveal <= chars + len) break;
+                    chars += len;
+                }
+                int maxOff = sleepCannedLineCount - 4;
+                int off = curLine >= 3 ? curLine - 3 : 0;
+                if (off > maxOff) off = maxOff;
+                sleepCannedScrollOffset = off;
+            }
             drawSleepCannedTextRegion();
             if ((int)sleepCannedReveal >= sleepCannedTotalChars) {
                 typingActive = false;
                 typingFinished = true;
+                sleepCannedPhase = 1;
+                sleepCannedHoldUntil = now + (sleepCannedLineCount > 4 ? 4000UL
+                                                                      : 7000UL);
+                if (sleepCannedLineCount > 4)
+                    sleepCannedScrollOffset = sleepCannedLineCount - 4;
+                drawSleepCannedTextRegion();
+            }
+        }
+    } else if (!typingActive) {
+        if (sleepCannedPhase == 1 && now >= sleepCannedHoldUntil) {
+            if (sleepCannedLineCount > 4) {
+                sleepCannedPhase = 2;
+                sleepCannedScrollNext = now + 700;
+            } else if (optTypewriter) {
+                startSleepCannedTyping(now);
+            } else {
+                sleepCannedHoldUntil = now + 7000UL;
+            }
+        } else if (sleepCannedPhase == 2 &&
+                   (int32_t)(now - sleepCannedScrollNext) >= 0) {
+            if (sleepCannedScrollOffset > 0) {
+                sleepCannedScrollOffset--;
+                drawSleepCannedTextRegion();
+                if (sleepCannedScrollOffset == 0) {
+                    sleepCannedPhase = 3;
+                    sleepCannedHoldUntil = now + 3000UL;
+                } else {
+                    sleepCannedScrollNext = now + 1400UL;
+                }
+            } else {
+                sleepCannedPhase = 3;
+                sleepCannedHoldUntil = now + 3000UL;
+            }
+        } else if (sleepCannedPhase == 3 && now >= sleepCannedHoldUntil) {
+            if (optTypewriter) {
+                startSleepCannedTyping(now);
+            } else {
+                sleepCannedReveal = (uint16_t)sleepCannedTotalChars;
+                sleepCannedScrollOffset =
+                    sleepCannedLineCount > 4 ? sleepCannedLineCount - 4 : 0;
+                sleepCannedPhase = 1;
+                sleepCannedHoldUntil = now + 1500UL;
+                drawSleepCannedTextRegion();
             }
         }
     }

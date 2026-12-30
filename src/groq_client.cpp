@@ -14,7 +14,7 @@ struct GroqModelInfo {
 static const GroqModelInfo MODELS[GROQ_MODEL_COUNT] = {
     {"openai/gpt-oss-20b", "gpt-oss-20b", true},
     {"openai/gpt-oss-120b", "gpt-oss-120b", true},
-    {"qwen/qwen3-32b", "qwen3-32b", false}
+    {"qwen/qwen3.8-27b", "qwen3.8-27b", false}
 };
 
 struct ModelQuota {
@@ -50,7 +50,7 @@ const char* groqModelName(int idx) {
 
 const char* groqModelLabel(int idx) {
     static const char* LABELS[GROQ_MODEL_COUNT] = {
-        "GPT-OSS-20B", "GPT-OSS-120B", "QWEN3-32B"
+        "GPT-OSS-20B", "GPT-OSS-120B", "QWEN3.8-27B"
     };
     if (idx < 0 || idx >= GROQ_MODEL_COUNT) return "?";
     return LABELS[idx];
@@ -65,8 +65,27 @@ const char* providerName(uint8_t provider) {
     return provider == PROVIDER_DEEPSEEK ? "DEEPSEEK" : "GROQ";
 }
 
+bool isDeepSeekPeak(time_t now) {
+    if (now <= 1700000000) return false;
+    struct tm gt;
+    struct tm* gtp = gmtime_r(&now, &gt);
+    if (!gtp) return false;
+    int wday = gtp->tm_wday;  // 0 Sun .. 6 Sat
+    if (wday == 0 || wday == 6) return false;
+    int h = gtp->tm_hour;
+    return (h >= 1 && h < 4) || (h >= 6 && h < 10);
+}
+
+uint8_t effectiveProvider(const Settings& s) {
+    if (s.provider != PROVIDER_DEEPSEEK || !s.deepseekPeakSaver)
+        return s.provider;
+    time_t now = time(nullptr);
+    if (now <= 1700000000) return PROVIDER_DEEPSEEK;
+    return isDeepSeekPeak(now) ? PROVIDER_GROQ : PROVIDER_DEEPSEEK;
+}
+
 bool llmHasKey(const Settings& s) {
-    if (s.provider == PROVIDER_DEEPSEEK)
+    if (effectiveProvider(s) == PROVIDER_DEEPSEEK)
         return s.deepseekKey.length() > 0;
     return s.groqKey.length() > 0;
 }
@@ -74,12 +93,12 @@ bool llmHasKey(const Settings& s) {
 uint16_t deepseekTotalUsed() { return sDsUsed; }
 
 uint16_t llmTotalUsed(const Settings& s) {
-    return s.provider == PROVIDER_DEEPSEEK ? deepseekTotalUsed()
-                                           : groqTotalUsed();
+    return effectiveProvider(s) == PROVIDER_DEEPSEEK ? deepseekTotalUsed()
+                                                     : groqTotalUsed();
 }
 
 bool llmQuotaHasCapacity(const Settings& s) {
-    if (s.provider == PROVIDER_DEEPSEEK) return sDsUsed < 65535;
+    if (effectiveProvider(s) == PROVIDER_DEEPSEEK) return sDsUsed < 65535;
     return groqQuotaHasCapacity(s.modelSoftLimit);
 }
 
@@ -471,8 +490,11 @@ static GroqReply deepseekComplete(const Settings& s, JsonDocument& req,
 
 GroqReply groqComplete(const Settings& s, JsonDocument& req, size_t promptChars,
                        int maxCompletion) {
-    if (s.provider == PROVIDER_DEEPSEEK)
+    uint8_t eff = effectiveProvider(s);
+    if (eff == PROVIDER_DEEPSEEK)
         return deepseekComplete(s, req, promptChars, maxCompletion);
+    if (s.provider == PROVIDER_DEEPSEEK && s.deepseekPeakSaver)
+        Serial.println("[provider] DeepSeek peak saver -> using Groq");
     GroqReply out;
     if (s.groqKey.length() == 0) {
         out.error = "Groq API key is not configured";
@@ -597,6 +619,20 @@ GroqReply groqComplete(const Settings& s, JsonDocument& req, size_t promptChars,
                               mi.name);
                 continue;
             }
+            if (code == 400 || code == 404) {
+                // Retired/renamed model or parameter difference: try the next
+                // model instead of leaving the device stuck on the fallback.
+                Serial.printf("[groq] %s error (%d: %s); trying next model\n",
+                              mi.name, code, detail ? detail : "");
+                if (nowEp > 0) {
+                    sQuota[idx].used = sQuota[idx].limit;
+                    sQuota[idx].resetAt = nowEp + 3600;
+                    groqQuotaSave();
+                }
+                lastCode = code;
+                lastError = err;
+                continue;
+            }
             out.httpCode = code;
             out.modelIndex = idx;
             out.modelName = mi.name;
@@ -612,6 +648,15 @@ GroqReply groqComplete(const Settings& s, JsonDocument& req, size_t promptChars,
         out.promptTokens = resp["usage"]["prompt_tokens"] | 0UL;
         out.completionTokens = resp["usage"]["completion_tokens"] | 0UL;
         out.totalTokens = resp["usage"]["total_tokens"] | 0UL;
+        if (out.content.length() == 0) {
+            Serial.printf("[groq] %s returned empty content (finish=%s); trying next model\n",
+                          mi.name, out.finishReason.length() ? out.finishReason.c_str() : "?");
+            lastCode = 200;
+            lastError = "Groq response had no text";
+            lastLimit = (int)sQuota[idx].limit;
+            lastRemaining = 0;
+            continue;
+        }
         out.httpCode = 200;
         out.ok = true;
         out.modelIndex = idx;
