@@ -1732,18 +1732,20 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
 
     String contentPrompt;
     uint8_t contentKind = CONTENT_CHATBOT;
-    if (!demo && settings.contentSource != CONTENT_CHATBOT) {
+    if (!demo) {
         uint8_t want = contentResolveSource(settings.contentSource);
-        ContentItem item;
-        String fetchErr;
-        if (contentFetch(want, item, fetchErr)) {
-            contentPrompt = contentPromptBlock(item);
-            contentKind = item.kind;
-            Serial.printf("[content] %s: %s\n",
-                          contentSourceName(item.kind), item.title.c_str());
-        } else {
-            Serial.printf("[content] %s fetch failed: %s; using chatbot\n",
-                          contentSourceName(want), fetchErr.c_str());
+        if (want != CONTENT_CHATBOT) {
+            ContentItem item;
+            String fetchErr;
+            if (contentFetch(want, item, fetchErr)) {
+                contentPrompt = contentPromptBlock(item);
+                contentKind = item.kind;
+                Serial.printf("[content] %s: %s\n",
+                              contentSourceName(item.kind), item.title.c_str());
+            } else {
+                Serial.printf("[content] %s fetch failed: %s; using chatbot\n",
+                              contentSourceName(want), fetchErr.c_str());
+            }
         }
     }
 

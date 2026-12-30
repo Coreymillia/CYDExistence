@@ -238,7 +238,9 @@ Settings → Page 7 → SOURCE changes what scheduled thoughts are based on:
 - **QUOTES** — fetches a random quote + author from `zenquotes.io`, optionally
   looks up a short Wikipedia summary for the author as grounded context, then
   asks Groq to weave quote + context naturally without inventing facts.
-- **MIX** — rotates non-repeating between WIKI / JOKES / QUOTES each thought.
+- **MIX** — shuffled four-item deck over **CHATBOT / WIKI / JOKES / QUOTES**:
+  every kind gets a turn, no immediate repeats, and a CHATBOT turn is a normal
+  memory/thread-driven private thought with no external source.
 
 External fetches are free HTTPS calls (no Groq quota). The rewrite uses the
 same daily request budget and 2,000-token cap as normal thoughts; source

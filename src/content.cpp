@@ -23,12 +23,28 @@ uint8_t contentSourceCount() { return CONTENT_SOURCE_COUNT; }
 
 uint8_t contentResolveSource(uint8_t configured) {
     if (configured != CONTENT_MIX) return configured;
-    static uint8_t lastMix = 0;
-    uint8_t pick = (uint8_t)(CONTENT_WIKI + (esp_random() % 3UL));
-    if (pick == lastMix) {
-        pick = (uint8_t)(CONTENT_WIKI + ((pick - CONTENT_WIKI + 1) % 3));
+    // Shuffled deck over all four kinds (CHATBOT + WIKI + JOKES + QUOTES),
+    // so a run never repeats until every kind has had a turn.
+    static uint8_t deck[4];
+    static uint8_t pos = 4;
+    static uint8_t lastPick = 255;
+    if (pos >= 4) {
+        for (uint8_t i = 0; i < 4; i++) deck[i] = i;
+        for (int i = 3; i > 0; i--) {
+            int j = (int)(esp_random() % (uint32_t)(i + 1));
+            uint8_t t = deck[i];
+            deck[i] = deck[j];
+            deck[j] = t;
+        }
+        if (deck[0] == lastPick) {
+            uint8_t t = deck[0];
+            deck[0] = deck[1];
+            deck[1] = t;
+        }
+        pos = 0;
     }
-    lastMix = pick;
+    uint8_t pick = deck[pos++];
+    lastPick = pick;
     return pick;
 }
 
