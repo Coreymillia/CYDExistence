@@ -664,6 +664,16 @@ static void createQuestionForDay(uint32_t dayKey, time_t nowEpoch) {
     Serial.printf("[question] %s\n", q.q);
 }
 
+static String conversationPromptLine() {
+    String s = chatPromptContext();
+    String t = chatThreadContext();
+    if (t.length()) {
+        if (s.length()) s += " ";
+        s += t;
+    }
+    return s;
+}
+
 static String questionPromptLine() {
     if (!q.pendingTell || q.q[0] == '\0') return "";
     const char* label = (q.answer == 0) ? "A" : "B";
@@ -779,6 +789,17 @@ static void openChatFromCheckIn(const String& question) {
     Serial.printf("[chat] check-in open: %s\n", question.c_str());
 }
 
+static void showTransientLine(const String& line) {
+    if (line.length() == 0) return;
+    uint32_t now = millis();
+    transientReplyActive = true;
+    transientReplyUntil = now + 5000UL + (uint32_t)line.length() * 45UL;
+    if (transientReplyUntil > now + 14000UL)
+        transientReplyUntil = now + 14000UL;
+    displayStartTyping(line, "calm", now, displayViewMode());
+    lastThoughtShownAt = now;
+}
+
 static void leaveChatWithReply(const String& reply) {
     chatOpen = false;
     chatWaiting = false;
@@ -789,13 +810,7 @@ static void leaveChatWithReply(const String& reply) {
     chatReply = reply;
     chatShift = false;
     chatSym = false;
-    uint32_t now = millis();
-    transientReplyActive = true;
-    transientReplyUntil = now + 5500UL + (uint32_t)reply.length() * 45UL;
-    if (transientReplyUntil > now + 16000UL)
-        transientReplyUntil = now + 16000UL;
-    displayStartTyping(reply, "calm", now, displayViewMode());
-    lastThoughtShownAt = now;
+    showTransientLine(reply);
     Serial.printf("[chat] return to screen: %s\n", reply.c_str());
 }
 
@@ -1029,7 +1044,19 @@ static void openCheckIn(uint32_t nowMs) {
     if (checkInOpen || asleep) return;
     transientReplyActive = false;
     if (currentMode == MODE_PRESENCE) nextPresenceCheckAt = 0;
-    checkInQuestion = CHECKIN_BANK[checkInIndex % CHECKIN_COUNT];
+    if (chatThreadOpen()) {
+        static const char* CONTINUE[] = {
+            "You're back. I was still thinking about our last talk.",
+            "Back again? How did our last conversation leave you?",
+            "Hello again. Want to pick up where we left off?",
+            "I thought I heard someone. Still thinking about our talk."
+        };
+        const int cn = sizeof(CONTINUE) / sizeof(CONTINUE[0]);
+        checkInQuestion = CONTINUE[checkInIndex % cn];
+        chatThreadMarkWaiting();
+    } else {
+        checkInQuestion = CHECKIN_BANK[checkInIndex % CHECKIN_COUNT];
+    }
     checkInIndex++;
     lastCheckInAt = nowMs;
     checkInOpen = true;
@@ -1051,8 +1078,25 @@ static void closeCheckIn(bool ignored) {
     } else {
         Serial.println("[check-in] timed out");
     }
+    String line;
+    if (chatThreadOpen()) {
+        static const char* THREAD_CLOSE[] = {
+            "I guess we'll talk again later.",
+            "No rush. We can pick this up later.",
+            "All right. I'll be here when you want to talk again."
+        };
+        line = THREAD_CLOSE[esp_random() % 3];
+    } else {
+        static const char* CLOSE[] = {
+            "All right. I'll be here.",
+            "No hurry. I'll keep watching.",
+            "That's okay. Maybe later."
+        };
+        line = CLOSE[esp_random() % 3];
+    }
     displayStop();
     renderMain();
+    showTransientLine(line);
 }
 
 static void answerCheckIn() {
@@ -1509,7 +1553,7 @@ static bool handleUiTap(int x, int y) {
                                     settings.clockShowUtc);
                     break;
             }
-        } else {  // page 6: sleep screen / clock chime / pause Groq / playback
+        } else if (settingsPage == 5) {  // page 6: sleep screen / clock chime / pause Groq / playback
             if (row == 0) {
                 int idx = settings.sleepStyle;
                 if (rightArrow) idx = (idx + 1) % 3;
@@ -1540,6 +1584,11 @@ static bool handleUiTap(int x, int y) {
                 }
                 Serial.printf("[playback] %s\n",
                               settings.playback ? "on" : "off");
+            }
+        } else {  // page 7: clear conversation
+            if (row == 0) {
+                chatClearAll();
+                Serial.println("[cmd] conversation cleared");
             }
         }
         renderMain();
@@ -1658,7 +1707,7 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
     time_t t = tValid ? epoch : (time_t)0;
     uint32_t uptime = nowMs - bootMs;
     String qline = questionPromptLine();
-    String chatCtx = chatPromptContext();
+    String chatCtx = conversationPromptLine();
     if (chatCtx.length()) {
         if (qline.length()) qline += " ";
         qline += chatCtx;
@@ -1826,6 +1875,11 @@ static void printStatus(uint32_t nowMs) {
                   mem.lastCount, historyCount());
     Serial.printf("CSI diagnostic: %s\n",
                   presenceCsiRunning() ? "running" : "off");
+    Serial.printf("Chat thread: open=%s waiting=%s topic=%s\n",
+                  chatThreadOpen() ? "yes" : "no",
+                  chatThreadWaiting() ? "yes" : "no",
+                  chatThreadTopic().length() ? chatThreadTopic().c_str()
+                                             : "(none)");
     Serial.printf("Heap: %u  uptime: %lus  next thought in: %lds\n",
                   ESP.getFreeHeap(), (unsigned long)((nowMs - bootMs) / 1000UL),
                   (long)((int32_t)(nextThoughtAt - nowMs) / 1000));
@@ -1838,7 +1892,7 @@ static void printPrompt() {
     String cat = pickCategory(tmp);
     int rssi = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0;
     String extra = questionPromptLine();
-    String chatCtx = chatPromptContext();
+    String chatCtx = conversationPromptLine();
     if (chatCtx.length()) {
         if (extra.length()) extra += " ";
         extra += chatCtx;
@@ -1857,7 +1911,7 @@ static void handleSerialLine(String line) {
     String cmd = line;
     cmd.toLowerCase();
     if (cmd == "help") {
-        Serial.println("commands: status, prompt, think, mode, invert, rgb, demo, portal, presence, csitest, csistat, csical, csistop, resetmem, clearhist, reboot");
+        Serial.println("commands: status, prompt, think, mode, invert, rgb, demo, portal, presence, csitest, csistat, csical, csistop, resetmem, clearhist, clearchat, reboot");
     } else if (cmd == "status") {
         printStatus(millis());
     } else if (cmd == "prompt") {
@@ -1925,6 +1979,8 @@ static void handleSerialLine(String line) {
     } else if (cmd == "clearhist") {
         historyClear();
         Serial.println("[cmd] history cleared");
+    } else if (cmd == "clearchat") {
+        chatClearAll();
     } else if (cmd == "reboot") {
         ESP.restart();
     } else if (cmd.length() > 0) {

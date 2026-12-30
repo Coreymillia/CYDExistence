@@ -898,7 +898,7 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
         drawButtonBox(SET_ROW_X, SET_ROW_Y + 3 * SET_ROW_GAP, SET_ROW_W,
                       SET_ROW_H, "SHOW UTC CLOCK", clockUtcOn ? "ON" : "OFF",
                       false, clockUtcOn);
-    } else {
+    } else if (page == 5) {
         drawAdjustRow(SET_ROW_Y + 0 * SET_ROW_GAP, "SLEEP SCREEN",
                       String(displaySleepStyleName(sleepStyle)), false);
         drawButtonBox(SET_ROW_X, SET_ROW_Y + 1 * SET_ROW_GAP, SET_ROW_W,
@@ -910,6 +910,16 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
         drawButtonBox(SET_ROW_X, SET_ROW_Y + 3 * SET_ROW_GAP, SET_ROW_W,
                       SET_ROW_H, "PLAYBACK", playbackOn ? "ON" : "OFF",
                       false, playbackOn);
+    } else {
+        drawActionRow(SET_ROW_Y + 0 * SET_ROW_GAP, "CLEAR CONVERSATION",
+                      String(">"));
+        gfx->setTextSize(1);
+        gfx->setTextColor(BTN_BORDER);
+        gfx->setCursor(14, 84);
+        gfx->print("Clears chat history and the open thread.");
+        gfx->setCursor(14, 98);
+        gfx->print("Generated thought history is kept.");
+        gfx->setTextSize(2);
     }
     drawSettingsBottomBar();
 }

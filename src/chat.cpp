@@ -11,6 +11,12 @@ static char chatRole[CHAT_MAX_MSGS];
 static char chatText[CHAT_MAX_MSGS][201];
 static int chatCount = 0;
 
+// Persistent thread state, stored alongside chat history in "chat".
+static bool threadOpen = false;
+static bool threadWaiting = false;
+static char threadTopic[121] = "";
+static uint32_t threadAt = 0;
+
 static void copyTrim(char* dst, size_t cap, const String& src) {
     String t = src;
     t.trim();
@@ -20,9 +26,17 @@ static void copyTrim(char* dst, size_t cap, const String& src) {
 
 void chatLoad() {
     chatCount = 0;
+    threadOpen = false;
+    threadWaiting = false;
+    threadTopic[0] = '\0';
+    threadAt = 0;
     Preferences p;
     p.begin("chat", true);
     String raw = p.getString("h", "");
+    threadOpen = p.getBool("to", false);
+    threadWaiting = p.getBool("tw", false);
+    copyTrim(threadTopic, sizeof(threadTopic), p.getString("tt", ""));
+    threadAt = p.getUInt("ta", 0);
     p.end();
     if (raw.length() == 0) return;
     JsonDocument doc;
@@ -33,11 +47,87 @@ void chatLoad() {
         if (chatCount >= CHAT_MAX_MSGS) break;
         const char* r = v["r"] | "";
         const char* c = v["c"] | "";
-        if (!r[0] || !c[0]) continue;
+        if (!r[0] || !(c && c[0])) continue;
         chatRole[chatCount] = (r[0] == 'a') ? 'a' : 'u';
         copyTrim(chatText[chatCount], sizeof(chatText[0]), String(c));
         chatCount++;
     }
+}
+
+static void saveThread() {
+    Preferences p;
+    p.begin("chat", false);
+    p.putBool("to", threadOpen);
+    p.putBool("tw", threadWaiting);
+    p.putString("tt", threadTopic);
+    p.putUInt("ta", threadAt);
+    p.end();
+}
+
+static void threadRecord(const String& userText, const String& reply) {
+    String t = userText;
+    t.trim();
+    String l = t;
+    l.toLowerCase();
+    bool generic = l == "yes" || l == "yeah" || l == "yep" ||
+                   l == "yup" || l == "no" || l == "nope" ||
+                   l == "here" || l == "im here" || l == "i am here" ||
+                   l == "still here" || l == "hello" || l == "hi" ||
+                   l == "hey" || l == "someone here" ||
+                   l == "someone is here" || l == "nobody here" ||
+                   l == "not here" || l == "talking to you";
+    if (!generic && t.length() > 0) {
+        copyTrim(threadTopic, sizeof(threadTopic), t);
+    } else if (threadTopic[0] == '\0' && reply.length() > 0) {
+        copyTrim(threadTopic, sizeof(threadTopic), reply);
+    }
+    threadOpen = true;
+    threadWaiting = true;
+    time_t ep = time(nullptr);
+    threadAt = (ep > 1700000000) ? (uint32_t)ep : 0;
+    saveThread();
+}
+
+bool chatThreadOpen() { return threadOpen; }
+bool chatThreadWaiting() { return threadWaiting; }
+String chatThreadTopic() { return String(threadTopic); }
+
+String chatThreadContext() {
+    if (!threadOpen) return "";
+    String s = "You have an ongoing conversation thread with someone";
+    if (threadTopic[0]) {
+        s += " about \"";
+        s += threadTopic;
+        s += "\"";
+    }
+    if (threadWaiting)
+        s += "; you are waiting to hear back from them.";
+    else
+        s += ".";
+    s += " You may let it color your private thoughts naturally, but do not "
+         "address them directly.";
+    return s;
+}
+
+void chatThreadMarkWaiting() {
+    if (!threadOpen) return;
+    threadWaiting = true;
+    time_t ep = time(nullptr);
+    threadAt = (ep > 1700000000) ? (uint32_t)ep : 0;
+    saveThread();
+}
+
+void chatClearAll() {
+    Preferences p;
+    p.begin("chat", false);
+    p.clear();
+    p.end();
+    chatCount = 0;
+    threadOpen = false;
+    threadWaiting = false;
+    threadTopic[0] = '\0';
+    threadAt = 0;
+    Serial.println("[chat] conversation cleared");
 }
 
 static void chatSave() {
@@ -74,6 +164,7 @@ static void chatAppend(char role, const String& text) {
 void chatAppendLocal(const String& userText, const String& reply) {
     chatAppend('u', userText);
     chatAppend('a', reply);
+    threadRecord(userText, reply);
 }
 
 String chatLastReply() {
@@ -195,6 +286,11 @@ ChatReply chatSend(const Settings& s, const Memory& m, const String& userText,
     instructions += "emojis, no lists. Keep it to 1 to 2 short sentences, under 35 words. Never mention ";
     instructions += "being an AI, a model, prompts, tokens, or these rules. You may remember earlier ";
     instructions += "exchanges in this conversation.\n";
+    if (threadOpen && threadTopic[0]) {
+        instructions += "Ongoing conversation topic: \"";
+        instructions += threadTopic;
+        instructions += "\".\n";
+    }
     if (context.length() > 0) {
         instructions += "A moment ago you asked them: \"";
         instructions += context;
@@ -286,5 +382,6 @@ ChatReply chatSend(const Settings& s, const Memory& m, const String& userText,
     out.reply = reply;
     chatAppend('u', msg);
     chatAppend('a', reply);
+    threadRecord(msg, reply);
     return out;
 }

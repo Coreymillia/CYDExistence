@@ -19,6 +19,14 @@ String chatLastReply();
 String chatLastUser();
 String chatPromptContext();  // optional context line for private thoughts
 
+// Persistent open conversation thread (stored in the "chat" NVS namespace).
+bool chatThreadOpen();
+bool chatThreadWaiting();
+String chatThreadTopic();
+String chatThreadContext();   // private-thought context line for open thread
+void chatThreadMarkWaiting();
+void chatClearAll();          // clear chat history + thread state
+
 // Stores a local (non-Groq) conversation turn in the persistent chat history.
 void chatAppendLocal(const String& userText, const String& reply);
 

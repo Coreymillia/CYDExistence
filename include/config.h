@@ -118,7 +118,7 @@
 #define SET_ROW_H    32
 #define SET_ROW_GAP  36
 #define SET_ROW_COUNT 5
-#define SETTINGS_PAGES 6
+#define SETTINGS_PAGES 7
 
 // Arrow hit zones inside an adjustable settings row (offsets from SET_ROW_X)
 #define SET_ARROW_LEFT_OFF  242

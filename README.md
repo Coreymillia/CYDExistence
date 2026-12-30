@@ -89,7 +89,7 @@ The top bar is always present during normal operation:
   tap to open it.
 - **Chat bubble** opens the chat screen with the on-screen QWERTY keyboard
   (hidden while sleeping).
-- Centre shows a compact **M1**…**M7** mode tag, or **S1/6**…**S6/6** in
+- Centre shows a compact **M1**…**M7** mode tag, or **S1/7**…**S7/7** in
   settings.
 - **Request counter** right of centre shows requests used over the free-tier
   daily maximum (`19/100`; turns amber at 80% of the local budget and red at
@@ -185,6 +185,20 @@ the character can react to it in passing. Unanswered questions are quietly
 replaced when the next local day creates a new question (no penalty), and
 question state persists in NVS across reboots.
 
+### Persistent conversation thread
+Any chat exchange or check-in acknowledgment opens/updates a persistent
+conversation thread in NVS (topic, waiting-for-reply flag, timestamp):
+
+- The thread survives reboots and keeps the latest 8 chat messages. Its topic
+  and waiting state are added to private-thought prompts as optional flavor
+  (never addressing the user directly) and to the chat prompt's context.
+- If the user walks away, nothing extra is requested: the next scheduled
+  thought can naturally carry the thread. A later check-in trigger picks up
+  the old thread with a continuation opener ("You're back…", "Back again?…")
+  instead of the generic question.
+- **CLEAR CONVERSATION** in Settings → Page 7 (or serial `clearchat`) clears
+  the chat history and thread state; generated-thought history is separate.
+
 ### Chat with it (chat bubble icon)
 The chat bubble in the header (awake only) opens a chat screen with a
 4-row on-screen QWERTY keyboard (letters, SHIFT, symbols page, space, DEL,
@@ -220,11 +234,14 @@ Groq quota unless the user types a non-acknowledgment reply.
 
 - A non-blocking check-in card appears in the content area with a rotating
   open-ended question ("Is anyone there?", "Hello? I thought I heard
-  something.", etc.), an **ANSWER** button, an **IGNORE** button, and a
-  45-second auto-dismiss timeout. Ignoring/back/timeout never opens chat, never
-  queries Groq, and increments an ignore streak that lengthens the cooldown for
-  real sensor triggers. `presence` simulated wake works even during the sleep
-  window (temporary 90 s wake override).
+  something.", etc., or a continuation opener if an old thread exists), an
+  **ANSWER** button, an **IGNORE** button, and a 45-second auto-dismiss
+  timeout. Ignoring/back/timeout never opens chat, never queries Groq, and
+  shows a canned closing line in the animated screen ("I guess we'll talk
+  again later." if a thread is open, else "All right. I'll be here."); it
+  increments an ignore streak that lengthens the cooldown for real sensor
+  triggers. `presence` simulated wake works even during the sleep window
+  (temporary 90 s wake override).
 - **ANSWER** opens the existing chat keyboard with the question shown as the
   chat status. Simple acknowledgments ("yes", "I'm here", "hello", "still
   here", "someone is here", etc.) get an immediate **local** warm reply with
@@ -357,43 +374,43 @@ thought in the new mode; the next scheduled thought follows the same rhythm.
 
 ### On-device settings (header gear)
 
-Six pages, with a split **BACK | NEXT** bar at the bottom:
+Seven pages, with a split **BACK | NEXT** bar at the bottom:
 
-**Page 1 / 6**
+**Page 1 / 7**
 1. **INVERT DISPLAY** — ON/OFF (panel polarity)
 2. **COLOR SWAP** — ON/OFF (RGB↔BGR colour order fix)
 3. **DEMO MODE** — ON/OFF (offline mock thoughts)
 4. **OPEN AP SETTINGS** — starts the setup AP at any time; all web fields are
    available, and saving restarts back into normal operation
 
-**Page 2 / 6**
+**Page 2 / 7**
 1. **WAKE TIME** — `<` / `>` adjust by 30 minutes
 2. **SLEEP TIME** — `<` / `>` adjust by 30 minutes
 3. **BG COLOR** — cycles BLACK / MIDNIGHT / FOREST / PLUM / CHARCOAL / DEEP TEAL
 4. **TEXT COLOR** — cycles MOOD (auto by mood) / WHITE / CYAN / GREEN / AMBER /
    VIOLET / ROSE / RED
 
-**Page 3 / 6**
+**Page 3 / 7**
 1. **LATITUDE** — opens a numeric keypad editor
 2. **LONGITUDE** — opens a numeric keypad editor
 3. **REQUESTS/DAY** — `<` / `>` adjust by 5 (1–100)
 4. **REFRESH WEATHER** — forces an NWS alert + forecast refetch
 
-**Page 4 / 6**
+**Page 4 / 7**
 1. **TYPEWRITER** — ON/OFF (typing animation in both modes)
 2. **SUBTLE EFFECTS** — ON/OFF (Mode 1 idle highlight/pulse/scanline + Mode 2 glitch event)
 3. **SCROLL SPEED** — `<` / `>` cycles SLOW (10 px/s) / NORMAL (16 px/s) /
    FAST (26 px/s) for typewriter-off overflow scrolling in Modes 2–4
 4. **HISTORY LOG** — opens the saved message viewer
 
-**Page 5 / 6**
+**Page 5 / 7**
 1. **TIMEZONE** — `<` / `>` cycles EASTERN / CENTRAL / MOUNTAIN / ARIZONA /
    PACIFIC / ALASKA / HAWAII / UTC
 2. **24-HOUR CLOCK** — ON/OFF
 3. **CLOCK SECONDS** — ON/OFF
 4. **SHOW UTC CLOCK** — ON/OFF
 
-**Page 6 / 6**
+**Page 6 / 7**
 1. **SLEEP SCREEN** — `<` / `>` cycles **CANNED** (typed sleep thoughts),
    **VISUAL** (calm savers below the header), or **MIX** (alternating savers
    and occasional canned thoughts; default).
@@ -414,6 +431,11 @@ Six pages, with a split **BACK | NEXT** bar at the bottom:
    reads local NVS history (16 messages) and makes no Groq requests. While
    asleep, playback is suspended so sleep screensavers keep their normal
    behavior.
+
+**Page 7 / 7**
+1. **CLEAR CONVERSATION** — clears the persistent chat history and open
+   conversation thread (generated thought history and playback are kept).
+   Also available as serial `clearchat`.
 
 **BACK** goes to the previous page, or closes settings from page 1. **NEXT**
 cycles pages. The keypad has 0–9, `.`, `-`, DEL, CLR, CANCEL, OK and validates
@@ -562,7 +584,8 @@ best-effort and still shown.
 | `csical` | treat the current room as quiet and learn for 10 s |
 | `csistop` | stop CSI diagnostic and restore WiFi settings |
 | `resetmem` | clear the persistent character memory |
-| `clearhist` | clear the saved message history |
+| `clearhist` | clear the saved generated-thought history |
+| `clearchat` | clear chat history and the open conversation thread |
 | `reboot` | restart |
 
 ## WiFi CSI presence sensing
