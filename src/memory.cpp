@@ -2,6 +2,9 @@
 #include "config.h"
 #include <Preferences.h>
 #include <ArduinoJson.h>
+#include <time.h>
+
+static uint32_t sQuotaEpoch = 0;
 
 static void copyTrim(char* dst, size_t cap, const String& src) {
     String t = src;
@@ -67,13 +70,28 @@ void memoryLoad(Memory& m) {
         }
     }
 
-    // Dedicated quota keys are the source of truth once present, so a large
-    // or failed memory JSON write can never lose the daily request count.
+    // Dated quota record is authoritative: packed 64-bit NVS value
+    // "q2" = [last UTC epoch:32][dayKey:16][dayCount:16].
+    // Legacy q / d+c records had no timestamp and could contain an inflated
+    // count from the old server-header sync; clear once on upgrade.
     Preferences qp;
     qp.begin("quota", true);
-    if (qp.isKey("d")) {
-        m.dayKey = qp.getUInt("d", 0);
-        m.dayCount = qp.getUShort("c", 0);
+    if (qp.isKey("q2")) {
+        uint64_t rec = qp.getULong64("q2", 0);
+        uint32_t low = (uint32_t)(rec & 0xFFFFFFFFULL);
+        m.dayKey = (low >> 16) & 0xFFFFUL;
+        m.dayCount = (uint16_t)(low & 0xFFFFUL);
+        m.quotaEpoch = (uint32_t)(rec >> 32);
+        sQuotaEpoch = m.quotaEpoch;
+        Serial.printf("[quota] restored day %lu count %u at epoch %lu\n",
+                      (unsigned long)m.dayKey, m.dayCount,
+                      (unsigned long)m.quotaEpoch);
+    } else if (qp.isKey("q") || qp.isKey("d")) {
+        m.dayKey = 0;
+        m.dayCount = 0;
+        m.quotaEpoch = 0;
+        sQuotaEpoch = 0;
+        Serial.println("[quota] legacy record cleared for dated quota");
     }
     qp.end();
 
@@ -116,18 +134,27 @@ void memorySave(const Memory& m) {
     }
     p.end();
 
+    time_t qt = time(nullptr);
+    if (qt > 1700000000) sQuotaEpoch = (uint32_t)qt;
+    uint32_t low = ((m.dayKey & 0xFFFFUL) << 16) |
+                   (uint32_t)(m.dayCount & 0xFFFF);
+    uint64_t rec = ((uint64_t)sQuotaEpoch << 32) | (uint64_t)low;
     Preferences qp;
     qp.begin("quota", false);
-    size_t wd = qp.putUInt("d", m.dayKey);
-    size_t wc = qp.putUShort("c", m.dayCount);
-    if (wd == 0 || wc == 0) {
+    size_t wq = qp.putULong64("q2", rec);
+    if (wq == 0) {
         Serial.println("[quota] WARN save failed");
+    } else {
+        qp.remove("q");
+        qp.remove("d");
+        qp.remove("c");
     }
     qp.end();
 }
 
 void memoryReset(Memory& m) {
     m = Memory();
+    sQuotaEpoch = 0;
     Preferences p;
     p.begin(NVS_MEM, false);
     p.clear();
@@ -137,6 +164,14 @@ void memoryReset(Memory& m) {
     qp.clear();
     qp.end();
     m.bootCount = 1;
+    memorySave(m);
+}
+
+void memoryResetQuota(Memory& m) {
+    m.dayKey = 0;
+    m.dayCount = 0;
+    m.quotaEpoch = 0;
+    sQuotaEpoch = 0;
     memorySave(m);
 }
 

@@ -471,25 +471,31 @@ the quota is exhausted, the next check is scheduled just after UTC midnight.
 When the device is in its OFF/sleep window it runs the screensaver and sends
 nothing.
 
-Request size: roughly 1,000–1,400 prompt tokens + `max_completion_tokens: 320`
-with `openai/gpt-oss-20b` (`reasoning_effort: low`, `reasoning_format:
-hidden`). That's well under 8K TPM per request and ~110–140K tokens/day,
-inside the 200K TPD free limit. The schedule spaces requests far beyond
-10 RPM.
+Request size: the project enforces a **2,000-token ceiling per request**
+(`GROQ_REQUEST_TOKEN_CAP`). Completion caps are reduced dynamically based on a
+conservative prompt-length estimate (30 chars/token + overhead); current
+private thoughts allow up to 320 completion tokens and chat up to 240, with
+prompts around 1,000–1,400 tokens, keeping each request under ~1,720 tokens.
+This leaves headroom inside the ~200K TPD free limit and spaces requests far
+beyond RPM/TPM limits.
 
 Failures: network/other failures back off 5 min; HTTP 429 backs off 30 min;
 401/403 backs off 1 hour. Attempts still count toward the configured daily cap.
 
-**Quota persistence hardening:** `dayKey` and `dayCount` are also stored in
-their own tiny NVS namespace (`quota`, keys `d`/`c`) on every request, separate
-from the larger memory JSON, and save failures are logged on serial. The
-memory JSON now keeps only the 3 prompt-relevant recent thoughts (the history
-log still keeps 16). After each successful Groq response, the device checks
-`x-ratelimit-limit-requests` and `x-ratelimit-remaining-requests`; if the
-server reports more requests used today than the local counter, it raises the
-local count to match (when the reported limit is at least the daily budget).
-Normal `pio run -t upload` preserves NVS; a full-chip erase wipes it, but this
-server-header sync recovers the true day count on the next request.
+**Quota persistence hardening:** `dayKey`, `dayCount`, and the last-saved UTC
+epoch are stored together in one atomic 64-bit NVS record (`quota` key `q2:
+[epoch:32][dayKey:16][dayCount:16]`) on every request, separate from the
+larger memory JSON. Legacy split `d`/`c` and undated `q` records are cleared
+once on upgrade (removing any inflated count left by the old server sync) and
+replaced with dated records. Save failures are logged on serial. The memory
+JSON keeps only the 3 prompt-relevant recent thoughts (the history log still
+keeps 16). The device's local NVS counter is authoritative: Groq's
+`x-ratelimit-*` headers are logged when they disagree (`[quota] server reports
+… keeping local`) but never overwrite the local count. On boot/sync the UTC
+day key is checked; if the stored day is older (including multi-day unplug),
+the counter resets to 0 and saves the new day immediately. Normal `pio run -t
+upload` preserves NVS; if a full-chip erase wipes it, the local counter starts
+fresh. Serial `resetquota` forces today's local counter to 0.
 
 NWS weather alert + forecast requests are **not** Groq requests and do not
 affect this quota; they are fetched about every 20 minutes (retry 5 min after
@@ -584,6 +590,7 @@ best-effort and still shown.
 | `csical` | treat the current room as quiet and learn for 10 s |
 | `csistop` | stop CSI diagnostic and restore WiFi settings |
 | `resetmem` | clear the persistent character memory |
+| `resetquota` | clear today's local request counter |
 | `clearhist` | clear the saved generated-thought history |
 | `clearchat` | clear chat history and the open conversation thread |
 | `reboot` | restart |

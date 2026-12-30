@@ -508,7 +508,8 @@ static BrainReply callGroq(const Settings& s, const String& prompt) {
     JsonObject msg = messages.add<JsonObject>();
     msg["role"] = "user";
     msg["content"] = prompt;
-    req["max_completion_tokens"] = GROQ_MAX_COMPLETION_TOKENS;
+    req["max_completion_tokens"] =
+        groqCompletionBudget(prompt.length(), GROQ_MAX_COMPLETION_TOKENS);
     req["reasoning_effort"] = "low";
     req["reasoning_format"] = "hidden";
 

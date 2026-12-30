@@ -23,6 +23,7 @@ struct Memory {
     // daily Groq attempt budget
     uint32_t dayKey = 0;
     uint16_t dayCount = 0;
+    uint32_t quotaEpoch = 0;  // UTC epoch of last quota save
 
     // screen touches seen since the last thought (a faint sense of contact)
     uint32_t pendingTouches = 0;
@@ -33,6 +34,7 @@ struct Memory {
 void memoryLoad(Memory& m);
 void memorySave(const Memory& m);
 void memoryReset(Memory& m);
+void memoryResetQuota(Memory& m);
 
 // Appends a thought (newest first), updates mood, adds an optional wonder,
 // clears pending touches, and saves.

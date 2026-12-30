@@ -730,15 +730,14 @@ static void answerQuestion(int choice, uint32_t nowMs) {
 }
 
 static void reconcileServerQuota(int limit, int remaining) {
+    // Diagnostic only: local NVS is the authoritative cap for this device.
+    // Server headers may describe another window or shared key usage, so do
+    // not overwrite the local count (that caused post-midnight/reboot jumps).
     if (remaining < 0 || limit < (int)settings.dailyBudget) return;
     int serverUsed = limit - remaining;
     if (serverUsed > 0 && serverUsed > (int)mem.dayCount) {
-        if (serverUsed > 65535) serverUsed = 65535;
-        Serial.printf("[quota] server used %d > local %u; syncing\n", serverUsed,
-                      mem.dayCount);
-        mem.dayCount = (uint16_t)serverUsed;
-        memorySave(mem);
-        refreshHeader();
+        Serial.printf("[quota] server reports %d used vs local %u; keeping local\n",
+                      serverUsed, mem.dayCount);
     }
 }
 
@@ -1911,7 +1910,7 @@ static void handleSerialLine(String line) {
     String cmd = line;
     cmd.toLowerCase();
     if (cmd == "help") {
-        Serial.println("commands: status, prompt, think, mode, invert, rgb, demo, portal, presence, csitest, csistat, csical, csistop, resetmem, clearhist, clearchat, reboot");
+        Serial.println("commands: status, prompt, think, mode, invert, rgb, demo, portal, presence, csitest, csistat, csical, csistop, resetmem, resetquota, clearhist, clearchat, reboot");
     } else if (cmd == "status") {
         printStatus(millis());
     } else if (cmd == "prompt") {
@@ -1976,6 +1975,10 @@ static void handleSerialLine(String line) {
         memoryReset(mem);
         refreshHeader();
         Serial.println("[cmd] memory cleared");
+    } else if (cmd == "resetquota") {
+        memoryResetQuota(mem);
+        refreshHeader();
+        Serial.println("[cmd] quota reset");
     } else if (cmd == "clearhist") {
         historyClear();
         Serial.println("[cmd] history cleared");

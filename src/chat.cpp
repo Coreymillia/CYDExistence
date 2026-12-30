@@ -321,7 +321,11 @@ ChatReply chatSend(const Settings& s, const Memory& m, const String& userText,
     JsonObject last = msgs.add<JsonObject>();
     last["role"] = "user";
     last["content"] = instructions;
-    req["max_completion_tokens"] = CHAT_MAX_COMPLETION_TOKENS;
+    size_t promptChars = instructions.length() + msg.length();
+    for (int i = 0; i < chatCount; i++)
+        promptChars += strlen(chatText[i]);
+    req["max_completion_tokens"] =
+        groqCompletionBudget(promptChars, CHAT_MAX_COMPLETION_TOKENS);
     req["reasoning_effort"] = "low";
     req["reasoning_format"] = "hidden";
 
