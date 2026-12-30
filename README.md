@@ -92,11 +92,11 @@ The top bar is always present during normal operation:
 - **Refresh icon** (circular arrow in the gap after the mode label) replays
   the latest generated thought from the top and resets playback to start over
   from newest history entry (history index 0).
-- Centre shows a compact **M1**…**M7** mode tag, or **S1/7**…**S7/7** in
+- Centre shows a compact **M1**…**M8** mode tag, or **S1/8**…**S8/8** in
   settings.
-- **Request counter** right of centre shows requests used over the free-tier
-  daily maximum (`19/100`; turns amber at 80% of the local budget and red at
-  the local safety cap); demo mode shows `DEMO`.
+- **Request counter** right of centre shows total requests used across the
+  three models over the configured daily budget (`19/300`; turns amber at 80%
+  of the local budget and red at the local safety cap); demo mode shows `DEMO`.
 - **Red exclamation mark** appears when NWS has an active weather alert;
   tap it to jump straight to Mode 4.
 - **Sleep icon** — a small crescent moon appears while in the sleep window.
@@ -390,6 +390,39 @@ monitoring only while the session is open. There is no radar/status screen.
 - CSI stays quiet (no per-second serial spam) in Mode 7; `csitest` can turn
   on verbose once-per-second diagnostics at any time.
 
+### Mode 8 — Trivia game
+A short multiple-choice trivia game using Groq for one question per turn.
+Categories rotate randomly (no immediate repeats) among **SCIENCE, HISTORY,
+GEOGRAPHY, MATH, WORDS**; pop music, TV/movies, celebrities, sports and
+current events are explicitly excluded from the prompt.
+
+- **All automatic activity is suspended while Mode 8 is active:** scheduled
+  private thoughts, playback, NWS weather refresh, alert/chime announcements,
+  daily-question popups, presence sessions and check-in prompts are all paused.
+  Only user-initiated game/chat requests can occur.
+- Entering Mode 8 shows a **NEW GAME / CHOOSE A CATEGORY** screen with all
+  five categories (SCIENCE, HISTORY, GEOGRAPHY, MATH, WORDS) and current
+  score/streak; no request happens just by cycling modes. Choosing a category
+  starts a new game in that category (score/streak reset), reserves one daily
+  request, and asks Groq for one question, four short options A–D, the correct
+  answer, and a short explanation in strict line format. **NEXT QUESTION**
+  stays in the same category until a new game is started.
+- Answering is local (no extra request): tap one of four option buttons;
+  correct/wrong result and explanation appear with **NEXT QUESTION** and
+  **NEW GAME** buttons. NEW GAME returns to the category chooser and resets
+  score. Tapping NEXT makes the next request in the current category; failures
+  keep the current game/question and show the error (retry NEXT, or NEW GAME).
+- Math questions explicitly require ASCII operators (`+ - * / =`); asterisks
+  are preserved by the parser, so multiplication appears as `7 * 6` rather
+  than `7 6`.
+- Score (`correct/answered`), streak, best streak, chosen category, current
+  question and answered state persist in NVS namespace `trivia`, so switching
+  modes or rebooting resumes the same screen. Serial `triviareset` clears score
+  and saved question.
+- Uses the same 2,000-token per-request ceiling (`TRIVIA_MAX_COMPLETION_TOKENS
+  360`) and daily request budget. `temperature` is lowered to 0.4 for more
+  consistent facts.
+
 ### Sleep screensavers
 The sleep window can use:
 - **VISUAL** — calm subset (**DEEP STARS, GALAXY, SONAR, SPOTLIGHT, GEARS**)
@@ -414,41 +447,41 @@ thought in the new mode; the next scheduled thought follows the same rhythm.
 
 Seven pages, with a split **BACK | NEXT** bar at the bottom:
 
-**Page 1 / 7**
+**Page 1 / 8**
 1. **INVERT DISPLAY** — ON/OFF (panel polarity)
 2. **COLOR SWAP** — ON/OFF (RGB↔BGR colour order fix)
 3. **DEMO MODE** — ON/OFF (offline mock thoughts)
 4. **OPEN AP SETTINGS** — starts the setup AP at any time; all web fields are
    available, and saving restarts back into normal operation
 
-**Page 2 / 7**
+**Page 2 / 8**
 1. **WAKE TIME** — `<` / `>` adjust by 30 minutes
 2. **SLEEP TIME** — `<` / `>` adjust by 30 minutes
 3. **BG COLOR** — cycles BLACK / MIDNIGHT / FOREST / PLUM / CHARCOAL / DEEP TEAL
 4. **TEXT COLOR** — cycles MOOD (auto by mood) / WHITE / CYAN / GREEN / AMBER /
    VIOLET / ROSE / RED
 
-**Page 3 / 7**
+**Page 3 / 8**
 1. **LATITUDE** — opens a numeric keypad editor
 2. **LONGITUDE** — opens a numeric keypad editor
-3. **REQUESTS/DAY** — `<` / `>` adjust by 5 (1–100)
+3. **REQUESTS/DAY** — `<` / `>` adjust by 5 (1–300)
 4. **REFRESH WEATHER** — forces an NWS alert + forecast refetch
 
-**Page 4 / 7**
+**Page 4 / 8**
 1. **TYPEWRITER** — ON/OFF (typing animation in both modes)
 2. **SUBTLE EFFECTS** — ON/OFF (Mode 1 idle highlight/pulse/scanline + Mode 2 glitch event)
 3. **SCROLL SPEED** — `<` / `>` cycles SLOW (10 px/s) / NORMAL (16 px/s) /
    FAST (26 px/s) for typewriter-off overflow scrolling in Modes 2–4
 4. **HISTORY LOG** — opens the saved message viewer
 
-**Page 5 / 7**
+**Page 5 / 8**
 1. **TIMEZONE** — `<` / `>` cycles EASTERN / CENTRAL / MOUNTAIN / ARIZONA /
    PACIFIC / ALASKA / HAWAII / UTC
 2. **24-HOUR CLOCK** — ON/OFF
 3. **CLOCK SECONDS** — ON/OFF
 4. **SHOW UTC CLOCK** — ON/OFF
 
-**Page 6 / 7**
+**Page 6 / 8**
 1. **SLEEP SCREEN** — `<` / `>` cycles **CANNED** (typed sleep thoughts),
    **VISUAL** (calm savers below the header), or **MIX** (alternating savers
    and occasional canned thoughts; default).
@@ -470,7 +503,7 @@ Seven pages, with a split **BACK | NEXT** bar at the bottom:
    asleep, playback is suspended so sleep screensavers keep their normal
    behavior.
 
-**Page 7 / 7**
+**Page 7 / 8**
 1. **CLEAR CONVERSATION** — clears the persistent chat history and open
    conversation thread (generated thought history and playback are kept).
    Also available as serial `clearchat`.
@@ -486,6 +519,21 @@ Seven pages, with a split **BACK | NEXT** bar at the bottom:
    logging completely; ON attempts an immediate mount. Can be toggled anytime
    as a safety switch if a card is absent or unreliable.
 
+**Page 8 / 8**
+1. **MODEL** — `<` / `>` selects the preferred Groq model, cycling
+   **GPT-OSS-20B / GPT-OSS-120B / QWEN3-32B**. Each request starts with the
+   preferred model; if it reaches the per-model switch cap or returns HTTP 429,
+   the same request automatically fails over to the next model in order.
+2. **SWITCH AT** — `<` / `>` adjusts the per-model request cap in steps of 5
+   (10–100, default **90**). The device switches to the next model when a
+   model reaches `min(server limit, SWITCH AT)`, so at the default 90/100 it
+   moves on before a 429 and leaves 10 requests of headroom on each model for
+   other projects. Setting 100 means switch only on an actual 429/limit.
+3. **FAILOVER** — read-only reminder that 429s automatically move to the next
+   model.
+4. **SPARE/MODEL** — read-only display of the headroom left by SWITCH AT at the
+   standard 100/model free limit (default `10`).
+
 **BACK** goes to the previous page, or closes settings from page 1. **NEXT**
 cycles pages. The keypad has 0–9, `.`, `-`, DEL, CLR, CANCEL, OK; it validates
 coordinates on OK (lat −90..90, lon −180..180) and NWS SET on OK (0–100).
@@ -493,59 +541,93 @@ coordinates on OK (lat −90..90, lon −180..180) and NWS SET on OK (0–100).
 Short taps on the content area (below the header) are still counted as the
 faint "something touched the glass" sense; header/settings taps are UI only.
 
-## Rate limit / quota math
+## Models, rate limits, and quota math
 
-Groq's free tier is **100 requests/day shared per key** across free models,
-and the daily allowance resets at **00:00 UTC**. The device can be configured
-up to the full **100/day** allowance (default 100; older saved 75 budgets
-migrate once to 100), persisted in NVS. The persisted quota day key is the **UTC day
-number** (`epoch / 86400`), *not* local midnight — so changing timezone or the
-local wake/sleep window can never accidentally reset or shift the quota.
+The device uses **three free Groq models**, each with its own free-tier request
+quota (observed 100 requests/day per model):
 
-The request is reserved (`dayCount++` + NVS save) **before** it is sent, so a
-reboot/crash can never exceed the cap. Scheduling spreads the remaining quota
-exactly over the awake time left in the current UTC day:
+1. `openai/gpt-oss-20b` — default/primary voice
+2. `openai/gpt-oss-120b` — first failover
+3. `qwen/qwen3-32b` — second failover
+
+The default strategy is **preferred model with automatic failover**: every
+request starts with the model selected in **Settings → Page 8 → MODEL** (default
+`openai/gpt-oss-20b`). If that model reaches the per-model **SWITCH AT** cap
+(default **90**, adjustable 10–100 in steps of 5) or returns HTTP 429, the same
+request is automatically retried on the next model in order (`20b → 120b →
+Qwen`, wrapping from the selected model). Models at/above their effective cap
+are skipped on later requests until their reset timer passes; then requests
+return to the preferred model. With the default 90 cap and a 100/model free
+limit, the device moves on at 90 and leaves **10 requests of headroom per
+model** for other projects, avoiding most 429s. Setting SWITCH AT to 100 means
+switch only when the server limit or an actual 429 is hit. `gpt-oss` models run
+with `reasoning_effort: low` / `reasoning_format: hidden`; Qwen3 runs with
+`reasoning_effort: none` to skip hidden thinking. Request bodies are otherwise
+identical across models.
+
+The software daily cap defaults to **300** (`DEF_BUDGET` / `MAX_BUDGET`; older
+saved 75/100 budgets migrate once to 300) and can be set from 1 to 300 in
+settings or the portal. The header counter shows total used across models over
+this configured budget.
+
+**Server-reported count and reset are authoritative.** Every Groq response is
+inspected for:
+
+- `x-ratelimit-limit-requests`
+- `x-ratelimit-remaining-requests`
+- `x-ratelimit-used-requests` (if present; otherwise `limit - remaining`)
+- `x-ratelimit-reset-requests`
+- `retry-after`
+
+Each model stores its own `used`, `limit`, `resetAt`, and fallback UTC day key.
+On every call the model's used count is updated from the response headers (not
+just incremented locally), and its reset timer is set from the reset duration
+header (`1m26.4s`, `2h3m`, `15m`, plain seconds, etc.). There is **no hard
+local zeroing at a UTC boundary** anymore: a model resets when its server reset
+timer passes (or, only if no reset header has ever been seen, on the UTC-day
+fallback). The counter is synced to the header/memory right after every
+request; serial logs each response:
 
 ```
-remaining        = budget - dayCount
+[groq] gpt-oss-20b http=429 used=100/100 reset=900s
+[groq] gpt-oss-120b http=200 used=1/100 reset=...s
+[groq] gpt-oss-120b ok tokens=... (p=... c=...) finish=stop
+```
+
+If a request returns 429 without headers, that model is marked full and given
+a 15-minute fallback reset while the next model handles the request. If a call
+fails with no headers (e.g. network error), the attempt is counted locally for
+that model. Models are persisted in NVS namespace `quota`, key `gm` as a compact
+36-byte blob (`used:16, limit:16, resetAt:32, dayKey:32` × 3); the memory JSON
+and legacy `q2` aggregate record still mirror total used for the header. Serial
+`resetquota` clears all three model counters and limits back to the fallback.
+
+Scheduling spreads the remaining software budget over awake time left until
+the next UTC midnight as a pacing heuristic:
+
+```
+remaining        = budget - totalUsed
 nextUtcMidnight  = (epoch / 86400 + 1) * 86400
 awakeSecLeft     = seconds of awake window in [now, nextUtcMidnight)
 interval         = awakeSecLeft / remaining    (±8% jitter, min 60s)
 ```
 
 `awakeSecLeft` handles overnight windows (e.g. ON 10:00, OFF 02:00) and any
-UTC/local offset: it walks the interval in minute steps and counts only awake
-minutes, including the sleep gap if one falls before the next UTC midnight. If
-the quota is exhausted, the next check is scheduled just after UTC midnight.
-When the device is in its OFF/sleep window it runs the screensaver and sends
-nothing.
+UTC/local offset by walking in minute steps. This UTC midnight is only used to
+pace requests; it does not reset the per-model counts. If the software budget
+or all three model quotas are exhausted, the next thought waits for the
+earliest known server reset timer (falling back to UTC midnight). When the
+device is in its OFF/sleep window it runs the screensaver and sends nothing.
 
 Request size: the project enforces a **2,000-token ceiling per request**
 (`GROQ_REQUEST_TOKEN_CAP`). Completion caps are reduced dynamically based on a
 prompt-length estimate (~4 chars/token + 64 overhead); private thoughts allow
-up to 512 completion tokens and chat up to 320 so gpt-oss hidden reasoning plus
-the reply fit without empty responses, while the dynamic cap still keeps each
-request under the 2,000-token ceiling.
-This leaves headroom inside the ~200K TPD free limit and spaces requests far
-beyond RPM/TPM limits.
+up to 512 completion tokens, chat up to 320, and trivia up to 360, so hidden
+reasoning plus the reply fit without empty responses while each request stays
+under the ceiling.
 
-Failures: network/other failures back off 5 min; HTTP 429 backs off 30 min;
-401/403 backs off 1 hour. Attempts still count toward the configured daily cap.
-
-**Quota persistence hardening:** `dayKey`, `dayCount`, and the last-saved UTC
-epoch are stored together in one atomic 64-bit NVS record (`quota` key `q2:
-[epoch:32][dayKey:16][dayCount:16]`) on every request, separate from the
-larger memory JSON. Legacy split `d`/`c` and undated `q` records are cleared
-once on upgrade (removing any inflated count left by the old server sync) and
-replaced with dated records. Save failures are logged on serial. The memory
-JSON keeps only the 3 prompt-relevant recent thoughts (the history log still
-keeps 12). The device's local NVS counter is authoritative: Groq's
-`x-ratelimit-*` headers are logged when they disagree (`[quota] server reports
-… keeping local`) but never overwrite the local count. On boot/sync the UTC
-day key is checked; if the stored day is older (including multi-day unplug),
-the counter resets to 0 and saves the new day immediately. Normal `pio run -t
-upload` preserves NVS; if a full-chip erase wipes it, the local counter starts
-fresh. Serial `resetquota` forces today's local counter to 0.
+Failures: network/other failures back off 5 min; HTTP 429 after all models fail
+backs off 30 min; 401/403 backs off 1 hour.
 
 NWS weather alert + forecast requests are **not** Groq requests and do not
 affect this quota; they are fetched about every 20 minutes (retry 5 min after
@@ -661,9 +743,10 @@ with gaps accepted.
 | `csical` | treat the current room as quiet and learn for 10 s |
 | `csistop` | stop CSI diagnostic and restore WiFi settings |
 | `resetmem` | clear the persistent character memory |
-| `resetquota` | clear today's local request counter |
+| `resetquota` | clear all three model request counters and reset timers |
 | `clearhist` | clear the saved generated-thought history |
 | `clearchat` | clear chat history and the open conversation thread |
+| `triviareset` | clear trivia score, streak, and saved question |
 | `reboot` | restart |
 
 ## WiFi CSI presence sensing

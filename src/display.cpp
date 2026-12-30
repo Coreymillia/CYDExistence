@@ -2,6 +2,7 @@
 #include "config.h"
 #include "settings.h"
 #include "scene.h"
+#include "trivia.h"
 #include <Arduino_GFX_Library.h>
 #include <display/Arduino_ILI9341.h>
 #include <canvas/Arduino_Canvas_Mono.h>
@@ -741,8 +742,8 @@ void displayDrawHeader(int mode, bool settingsActive, int settingsPage,
     if (demoMode) {
         snprintf(counter, sizeof(counter), "DEMO");
     } else {
-        snprintf(counter, sizeof(counter), "%u/%u", used,
-                 (unsigned)GROQ_DAILY_LIMIT);
+        snprintf(counter, sizeof(counter), "%u/%u", (unsigned)used,
+                 (unsigned)budget);
     }
     uint16_t cc = HDR_ICON;
     if (!demoMode && budget > 0) {
@@ -870,7 +871,9 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                              bool clockUtcOn, uint8_t sleepStyle,
                              bool clockChimeOn, bool pauseGroqOn,
                              bool playbackOn, const String& contentSource,
-                             uint8_t nwsMixPerDay, bool sdEnabledOn) {
+                             uint8_t nwsMixPerDay, bool sdEnabledOn,
+                             const String& modelLabel,
+                             uint8_t modelSoftLimit) {
     displayStop();
     gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
 
@@ -936,7 +939,7 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
         drawButtonBox(SET_ROW_X, SET_ROW_Y + 3 * SET_ROW_GAP, SET_ROW_W,
                       SET_ROW_H, "PLAYBACK", playbackOn ? "ON" : "OFF",
                       false, playbackOn);
-    } else {
+    } else if (page == 6) {
         drawActionRow(SET_ROW_Y + 0 * SET_ROW_GAP, "CLEAR CONVERSATION",
                       String(">"));
         drawAdjustRow(SET_ROW_Y + 1 * SET_ROW_GAP, "SOURCE",
@@ -946,6 +949,16 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
         drawButtonBox(SET_ROW_X, SET_ROW_Y + 3 * SET_ROW_GAP, SET_ROW_W,
                       SET_ROW_H, "SD CARD", sdEnabledOn ? "ON" : "OFF",
                       false, sdEnabledOn);
+    } else {
+        drawAdjustRow(SET_ROW_Y + 0 * SET_ROW_GAP, "MODEL",
+                      modelLabel, false);
+        drawAdjustRow(SET_ROW_Y + 1 * SET_ROW_GAP, "SWITCH AT",
+                      String(modelSoftLimit), false);
+        drawActionRow(SET_ROW_Y + 2 * SET_ROW_GAP, "FAILOVER",
+                      String("429 -> NEXT"));
+        drawActionRow(SET_ROW_Y + 3 * SET_ROW_GAP, "SPARE/MODEL",
+                      String((int)GROQ_MODEL_DAILY_LIMIT -
+                             (int)modelSoftLimit));
     }
     drawSettingsBottomBar();
 }
@@ -2459,6 +2472,217 @@ void displayShowCheckIn(const String& question) {
     gfx->setCursor(CHECKIN_IGNORE_X + (CHECKIN_IGNORE_W - iw) / 2,
                    CHECKIN_BTN_Y + (CHECKIN_BTN_H - 16) / 2);
     gfx->print(ign);
+    gfx->setTextSize(2);
+}
+
+static void drawTriviaButton(int x, int y, int w, int h, const char* label) {
+    gfx->fillRoundRect(x, y, w, h, 7, BTN_BG);
+    gfx->drawRoundRect(x, y, w, h, 7, HDR_ACTIVE);
+    gfx->setTextSize(2);
+    gfx->setTextColor(BTN_TEXT);
+    int tw = (int)strlen(label) * 12;
+    gfx->setCursor(x + (w - tw) / 2, y + (h - 16) / 2);
+    gfx->print(label);
+}
+
+static void drawTriviaCenteredWrapped(const String& text, int x, int y,
+                                      int w, int h, int maxChars,
+                                      int maxLines, int lineH,
+                                      uint8_t size, uint16_t color) {
+    String lines[4];
+    int n = 0, pos = 0, len = text.length();
+    while (pos < len && n < maxLines && n < 4) {
+        while (pos < len && text.charAt(pos) == ' ') pos++;
+        if (pos >= len) break;
+        int take = len - pos;
+        if (take > maxChars) take = maxChars;
+        if (pos + take < len) {
+            int sp = -1;
+            for (int k = take - 1; k > 0; k--) {
+                if (text.charAt(pos + k) == ' ') {
+                    sp = k;
+                    break;
+                }
+            }
+            if (sp > 0) take = sp;
+        }
+        String seg = text.substring(pos, pos + take);
+        seg.trim();
+        if (seg.length()) lines[n++] = seg;
+        pos += take;
+    }
+    int glyphH = 8 * size;
+    int charW = 6 * size;
+    int top = y + (h - n * lineH) / 2;
+    gfx->setTextSize(size);
+    gfx->setTextColor(color);
+    for (int i = 0; i < n; i++) {
+        int tw = lines[i].length() * charW;
+        gfx->setCursor(x + (w - tw) / 2,
+                       top + i * lineH + (lineH - glyphH) / 2);
+        gfx->print(lines[i]);
+    }
+}
+
+static void drawTriviaLeftWrapped(const String& text, int x, int y, int maxChars,
+                                  int maxLines, int lineH, uint16_t color) {
+    int pos = 0, len = text.length();
+    gfx->setTextSize(1);
+    gfx->setTextColor(color);
+    for (int line = 0; line < maxLines && pos < len; line++) {
+        while (pos < len && text.charAt(pos) == ' ') pos++;
+        if (pos >= len) break;
+        int take = len - pos;
+        if (take > maxChars) take = maxChars;
+        if (pos + take < len) {
+            int sp = -1;
+            for (int k = take - 1; k > 0; k--) {
+                if (text.charAt(pos + k) == ' ') {
+                    sp = k;
+                    break;
+                }
+            }
+            if (sp > 0) take = sp;
+        }
+        String seg = text.substring(pos, pos + take);
+        seg.trim();
+        gfx->setCursor(x, y + line * lineH);
+        gfx->print(seg);
+        pos += take;
+    }
+}
+
+void displayDrawTrivia(const TriviaState& t, const String& status,
+                       bool waiting) {
+    displayStop();
+    gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
+
+    gfx->setTextSize(1);
+    gfx->setTextColor(HDR_ACTIVE);
+    gfx->setCursor(10, 33);
+    gfx->print("TRIVIA");
+    char sbuf[48];
+    snprintf(sbuf, sizeof(sbuf), "SCORE %u/%u  STREAK %u",
+             (unsigned)t.correct, (unsigned)t.asked, (unsigned)t.streak);
+    int sw = (int)strlen(sbuf) * 6;
+    gfx->setTextColor(HDR_ICON);
+    gfx->setCursor(310 - sw, 33);
+    gfx->print(sbuf);
+
+    if (waiting) {
+        gfx->fillRoundRect(TRIVIA_CARD_X, TRIVIA_CARD_Y, TRIVIA_CARD_W,
+                           TRIVIA_CARD_H, 8, RGB565(16, 22, 28));
+        gfx->drawRoundRect(TRIVIA_CARD_X, TRIVIA_CARD_Y, TRIVIA_CARD_W,
+                           TRIVIA_CARD_H, 8, BTN_BORDER);
+        gfx->setTextSize(2);
+        gfx->setTextColor(HDR_ACTIVE);
+        const char* msg = "Thinking...";
+        int mw = (int)strlen(msg) * 12;
+        gfx->setCursor((SCREEN_W - mw) / 2, 72);
+        gfx->print(msg);
+        gfx->setTextSize(1);
+        gfx->setTextColor(BTN_BORDER);
+        const char* sub = "Groq is writing one question";
+        int s2w = (int)strlen(sub) * 6;
+        gfx->setCursor((SCREEN_W - s2w) / 2, 98);
+        gfx->print(sub);
+        gfx->setTextSize(2);
+        return;
+    }
+
+    if (!t.haveQuestion) {
+        gfx->setTextSize(2);
+        gfx->setTextColor(HDR_ACTIVE);
+        const char* title = "NEW GAME";
+        int tw = (int)strlen(title) * 12;
+        gfx->setCursor((SCREEN_W - tw) / 2, 50);
+        gfx->print("NEW GAME");
+        gfx->setTextSize(1);
+        gfx->setTextColor(HDR_ICON);
+        const char* sub = "CHOOSE A CATEGORY";
+        int sw2 = (int)strlen(sub) * 6;
+        gfx->setCursor((SCREEN_W - sw2) / 2, 74);
+        gfx->print(sub);
+        drawTriviaButton(TRIVIA_CAT_X0, TRIVIA_CAT_Y0, TRIVIA_CAT_W,
+                         TRIVIA_CAT_H, "SCIENCE");
+        drawTriviaButton(TRIVIA_CAT_X1, TRIVIA_CAT_Y0, TRIVIA_CAT_W,
+                         TRIVIA_CAT_H, "HISTORY");
+        drawTriviaButton(TRIVIA_CAT_X0, TRIVIA_CAT_Y1, TRIVIA_CAT_W,
+                         TRIVIA_CAT_H, "GEOGRAPHY");
+        drawTriviaButton(TRIVIA_CAT_X1, TRIVIA_CAT_Y1, TRIVIA_CAT_W,
+                         TRIVIA_CAT_H, "MATH");
+        drawTriviaButton(TRIVIA_CAT_WORDS_X, TRIVIA_CAT_Y2, TRIVIA_CAT_W,
+                         TRIVIA_CAT_H, "WORDS");
+        if (status.length()) {
+            drawTriviaCenteredWrapped(status, 14, 200, 292, 32, 46, 2, 10, 1,
+                                      RGB565(255, 150, 120));
+        }
+        gfx->setTextSize(2);
+        return;
+    }
+
+    gfx->setTextSize(1);
+    gfx->setTextColor(HDR_ACTIVE);
+    gfx->setCursor(10, 43);
+    gfx->print("CATEGORY: ");
+    gfx->print(triviaCategoryName(t.category));
+
+    gfx->fillRoundRect(TRIVIA_CARD_X, TRIVIA_CARD_Y, TRIVIA_CARD_W,
+                       TRIVIA_CARD_H, 8, RGB565(16, 22, 28));
+    gfx->drawRoundRect(TRIVIA_CARD_X, TRIVIA_CARD_Y, TRIVIA_CARD_W,
+                       TRIVIA_CARD_H, 8, BTN_BORDER);
+    drawTriviaCenteredWrapped(String(t.question), TRIVIA_CARD_X, TRIVIA_CARD_Y,
+                              TRIVIA_CARD_W, TRIVIA_CARD_H, 23, 3, 18, 2,
+                              BTN_TEXT);
+
+    if (!t.answered) {
+        for (int i = 0; i < 4; i++) {
+            int x = (i & 1) ? TRIVIA_OPT_X1 : TRIVIA_OPT_X0;
+            int y = (i < 2) ? TRIVIA_OPT_Y0 : TRIVIA_OPT_Y1;
+            gfx->fillRoundRect(x, y, TRIVIA_OPT_W, TRIVIA_OPT_H, 6, BTN_BG);
+            gfx->drawRoundRect(x, y, TRIVIA_OPT_W, TRIVIA_OPT_H, 6, BTN_BORDER);
+            String label = String((char)('A' + i)) + ") " + t.opts[i];
+            uint8_t ts = label.length() <= 11 ? 2 : 1;
+            int maxc = (TRIVIA_OPT_W - 12) / (6 * ts);
+            if ((int)label.length() > maxc) label = label.substring(0, maxc);
+            int tw = label.length() * 6 * ts;
+            int th = 8 * ts;
+            gfx->setTextSize(ts);
+            gfx->setTextColor(BTN_TEXT);
+            gfx->setCursor(x + (TRIVIA_OPT_W - tw) / 2,
+                           y + (TRIVIA_OPT_H - th) / 2);
+            gfx->print(label);
+        }
+        drawTriviaButton(TRIVIA_GAME_X, TRIVIA_GAME_Y, TRIVIA_GAME_W,
+                         TRIVIA_GAME_H, "NEW GAME");
+        gfx->setTextSize(2);
+        return;
+    }
+
+    bool right = (t.selected == t.answer);
+    gfx->setTextSize(2);
+    String res;
+    if (right) {
+        res = "CORRECT!";
+        gfx->setTextColor(RGB565(90, 230, 140));
+    } else {
+        res = "WRONG - ANSWER ";
+        res += (char)('A' + t.answer);
+        gfx->setTextColor(RGB565(255, 110, 90));
+    }
+    int rw = res.length() * 12;
+    gfx->setCursor((SCREEN_W - rw) / 2, 122);
+    gfx->print(res);
+    if (status.length()) {
+        drawTriviaCenteredWrapped(status, 14, 140, 292, 36, 46, 2, 10, 1,
+                                  RGB565(255, 150, 120));
+    } else if (t.why[0]) {
+        drawTriviaLeftWrapped(String(t.why), 14, 142, 48, 3, 10, HDR_ICON);
+    }
+    drawTriviaButton(TRIVIA_NEXT_X, TRIVIA_NEXT_Y, TRIVIA_NEXT_W,
+                     TRIVIA_NEXT_H, "NEXT QUESTION");
+    drawTriviaButton(TRIVIA_RESET_X, TRIVIA_RESET_Y, TRIVIA_RESET_W,
+                     TRIVIA_RESET_H, "NEW GAME");
     gfx->setTextSize(2);
 }
 

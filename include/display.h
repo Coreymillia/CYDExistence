@@ -50,7 +50,9 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                              bool clockShowUtc, uint8_t sleepStyle,
                              bool clockChimeOn, bool pauseGroqOn,
                              bool playbackOn, const String& contentSource,
-                             uint8_t nwsMixPerDay, bool sdEnabledOn);
+                             uint8_t nwsMixPerDay, bool sdEnabledOn,
+                             const String& modelLabel,
+                             uint8_t modelSoftLimit);
 void displayDrawEditor(const String& title, const String& value);
 const char* displayEditorKeyLabel(int idx);  // 0..15, row-major
 void displayDrawHistory(const String& text, const String& mood,
@@ -61,6 +63,9 @@ void displayShowNotice(const String& headline, const String& body,
 void displayShowQuestion(const String& question, const String& optA,
                          const String& optB);
 void displayShowCheckIn(const String& question);
+struct TriviaState;
+void displayDrawTrivia(const TriviaState& t, const String& status,
+                       bool waiting);
 void displayDrawChat(const String& input, const String& reply,
                      const String& status, bool waiting, bool shift, bool sym);
 String displayChatKeyAt(int x, int y, bool shift, bool sym);

@@ -2,6 +2,7 @@
 #include "config.h"
 #include "content.h"
 #include "sd_store.h"
+#include "groq_client.h"
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -178,8 +179,7 @@ String buildPrompt(const Settings& s, const Memory& m, const String& category,
                      " passed since your last thought.\n";
             }
         }
-        p += "Thoughts you have had since the last UTC midnight: " +
-             String(m.dayCount) + ".\n";
+        p += "Requests used today so far: " + String(m.dayCount) + ".\n";
     } else {
         p += "You have been awake for " + String(uptimeMs / 60000UL) +
              " minutes since this boot (session number " + String(m.bootCount) + ").\n";
@@ -537,80 +537,30 @@ static BrainReply callGroq(const Settings& s, const String& prompt) {
     }
 
     JsonDocument req;
-    req["model"] = GROQ_MODEL;
     JsonArray messages = req["messages"].to<JsonArray>();
     JsonObject msg = messages.add<JsonObject>();
     msg["role"] = "user";
     msg["content"] = prompt;
-    int maxOut =
-        groqCompletionBudget(prompt.length(), GROQ_MAX_COMPLETION_TOKENS);
-    req["max_completion_tokens"] = maxOut;
-    req["reasoning_effort"] = "low";
-    req["reasoning_format"] = "hidden";
 
-    String body;
-    serializeJson(req, body);
-
-    WiFiClientSecure client;
-    client.setInsecure();  // art piece: avoids CA expiry breaking the install
-    client.setTimeout(20000);
-
-    HTTPClient http;
-    http.setTimeout(25000);
-    http.setReuse(false);
-    if (!http.begin(client, GROQ_ENDPOINT)) {
-        r.error = "HTTP begin failed";
+    GroqReply gr = groqComplete(s, req, prompt.length(),
+                                GROQ_MAX_COMPLETION_TOKENS);
+    r.httpCode = gr.httpCode;
+    r.quotaLimit = gr.quotaLimit;
+    r.quotaRemaining = gr.quotaRemaining;
+    if (!gr.ok) {
+        r.error = gr.error.length() ? gr.error : String("Groq request failed");
         return r;
     }
-    const char* tracked[] = {"x-ratelimit-limit-requests",
-                             "x-ratelimit-remaining-requests"};
-    http.collectHeaders(tracked, 2);
-    http.addHeader("Content-Type", "application/json");
-    http.addHeader("Authorization", "Bearer " + s.groqKey);
-    http.addHeader("User-Agent", "CYD-Existence/1.0");
-
-    int code = http.POST(body);
-    r.httpCode = code;
-    if (code <= 0) {
-        r.error = "HTTP request failed: " + String(code) + " " +
-                  http.errorToString(code);
-        http.end();
-        return r;
-    }
-    String lim = http.header("x-ratelimit-limit-requests");
-    String rem = http.header("x-ratelimit-remaining-requests");
-    if (lim.length() > 0 && rem.length() > 0) {
-        r.quotaLimit = lim.toInt();
-        r.quotaRemaining = rem.toInt();
-    }
-    String payload = http.getString();
-    http.end();
-
-    JsonDocument resp;
-    DeserializationError jerr = deserializeJson(resp, payload);
-    if (jerr) {
-        r.error = String("JSON parse failed: ") + jerr.c_str();
-        return r;
-    }
-
-    if (code != 200) {
-        const char* detail = resp["error"]["message"] | "";
-        r.error = "Groq HTTP " + String(code);
-        if (detail && detail[0]) r.error += String(": ") + detail;
-        return r;
-    }
-
-    const char* cstr = resp["choices"][0]["message"]["content"] | "";
-    const char* finish = resp["choices"][0]["finish_reason"] | "";
-    String content(cstr);
-    r.totalTokens = resp["usage"]["total_tokens"] | 0UL;
+    r.totalTokens = gr.totalTokens;
+    String content = gr.content;
     if (content.length() == 0) {
         Serial.printf(
-            "[groq] empty content: finish=%s maxOut=%d promptTok=%d "
-            "completionTok=%d totalTok=%lu\n",
-            finish, maxOut, resp["usage"]["prompt_tokens"] | 0,
-            resp["usage"]["completion_tokens"] | 0,
-            (unsigned long)r.totalTokens);
+            "[groq] empty content: finish=%s maxOut=%d promptTok=%lu "
+            "completionTok=%lu totalTok=%lu model=%s\n",
+            gr.finishReason.length() ? gr.finishReason.c_str() : "?",
+            gr.maxCompletion, (unsigned long)gr.promptTokens,
+            (unsigned long)gr.completionTokens,
+            (unsigned long)gr.totalTokens, gr.modelName.c_str());
         r.error = "Groq response had no text";
         return r;
     }

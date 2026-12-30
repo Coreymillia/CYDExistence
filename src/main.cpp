@@ -18,6 +18,8 @@
 #include "presence_csi.h"
 #include "content.h"
 #include "sd_store.h"
+#include "trivia.h"
+#include "groq_client.h"
 
 static Settings settings;
 static Memory mem;
@@ -144,6 +146,11 @@ static String chatCheckInQuestion;
 static bool transientReplyActive = false;
 static uint32_t transientReplyUntil = 0;
 
+// ---- trivia mode state -----------------------------------------------------
+static TriviaState trivia;
+static bool triviaWaiting = false;
+static String triviaStatus;
+
 // ---- presence check-in (prototype, simulated by serial `presence`) ---------
 static const char* CHECKIN_BANK[] = {
     "Is anyone there?",
@@ -256,6 +263,58 @@ static void drawAppHeader(bool sleeping) {
 static void refreshHeader() {
     if (editorOpen || historyOpen) return;
     drawAppHeader(asleep);
+}
+
+// Per-model quota state lives in groq_client; mem.dayCount mirrors the total
+// used across models for the header, prompts, and the daily software cap.
+static void syncQuotaToMem(bool save) {
+    uint16_t total = groqTotalUsed();
+    bool changed = false;
+    if (mem.dayCount != total) {
+        mem.dayCount = total;
+        changed = true;
+    }
+    time_t ep = time(nullptr);
+    if (ep > 1700000000) {
+        uint32_t dk = utcDayKey(ep);
+        if (mem.dayKey != dk) {
+            mem.dayKey = dk;
+            changed = true;
+        }
+    }
+    if (changed) {
+        if (save) memorySave(mem);
+        refreshHeader();
+    }
+}
+
+static bool reloadQuotaTick() {
+    time_t ep = time(nullptr);
+    bool changed = false;
+    if (ep > 1700000000) changed = groqQuotaTick(ep);
+    uint16_t total = groqTotalUsed();
+    if (mem.dayCount != total) {
+        mem.dayCount = total;
+        changed = true;
+    }
+    if (ep > 1700000000) {
+        uint32_t dk = utcDayKey(ep);
+        if (mem.dayKey != dk) {
+            mem.dayKey = dk;
+            changed = true;
+        }
+    }
+    if (changed) {
+        memorySave(mem);
+        refreshHeader();
+    }
+    return changed;
+}
+
+static bool quotaCanRequest() {
+    reloadQuotaTick();
+    return mem.dayCount < settings.dailyBudget &&
+           groqQuotaHasCapacity(settings.modelSoftLimit);
 }
 
 static String formatHistoryTime(uint32_t ep) {
@@ -531,7 +590,163 @@ static void renderHistory() {
 
 // Mode 7 is the live scene plus presence monitoring; it shares Mode 6's view.
 static int displayViewMode() {
-    return currentMode == MODE_PRESENCE ? MODE_SCENE : currentMode;
+    return (currentMode == MODE_PRESENCE || currentMode == MODE_TRIVIA)
+               ? MODE_SCENE
+               : currentMode;
+}
+
+static void renderTrivia() {
+    if (currentMode != MODE_TRIVIA) return;
+    displayDrawTrivia(trivia, triviaStatus, triviaWaiting);
+    setBacklight(255);
+}
+
+static void beginTriviaQuestion(uint32_t nowMs) {
+    (void)nowMs;
+    if (triviaWaiting) return;
+    if (settings.groqKey.length() == 0) {
+        triviaStatus = "Groq key not set";
+        renderTrivia();
+        return;
+    }
+    if (settings.pauseGroq) {
+        triviaStatus = "Groq is paused";
+        renderTrivia();
+        return;
+    }
+    if (WiFi.status() != WL_CONNECTED) {
+        triviaStatus = "No WiFi";
+        renderTrivia();
+        return;
+    }
+    if (!quotaCanRequest()) {
+        triviaStatus = mem.dayCount >= settings.dailyBudget
+                           ? "Daily limit reached"
+                           : "All models at limit";
+        renderTrivia();
+        return;
+    }
+    triviaWaiting = true;
+    triviaStatus = "";
+    renderTrivia();
+
+    TriviaReply r = triviaGenerate(settings, trivia, trivia.sessionCategory);
+    syncQuotaToMem(true);
+    triviaWaiting = false;
+    if (r.ok) {
+        triviaStatus = "";
+        triviaSave(trivia);
+        renderTrivia();
+        Serial.printf("[trivia] %s: %s\n",
+                      triviaCategoryName(trivia.category), trivia.question);
+    } else {
+        triviaStatus = r.error.length() ? r.error : String("Trivia failed");
+        // Keep the previous question/result if there was one, so a temporary
+        // failure does not wipe the current game; render it with the error.
+        renderTrivia();
+        Serial.printf("[trivia] failed: %s\n", triviaStatus.c_str());
+    }
+}
+
+static void answerTrivia(int idx) {
+    if (!trivia.haveQuestion || trivia.answered || idx < 0 || idx > 3) return;
+    trivia.selected = (int8_t)idx;
+    trivia.answered = true;
+    trivia.asked++;
+    bool right = (idx == trivia.answer);
+    if (right) {
+        trivia.correct++;
+        trivia.streak++;
+        if (trivia.streak > trivia.bestStreak)
+            trivia.bestStreak = trivia.streak;
+    } else {
+        trivia.streak = 0;
+    }
+    triviaStatus = "";
+    triviaSave(trivia);
+    renderTrivia();
+    Serial.printf("[trivia] %s (%u/%u)\n", right ? "correct" : "wrong",
+                  trivia.correct, trivia.asked);
+}
+
+static void newTriviaGame() {
+    trivia = TriviaState();
+    triviaStatus = "";
+    triviaSave(trivia);
+    renderTrivia();
+    Serial.println("[trivia] new game chooser");
+}
+
+static void startTriviaGame(uint8_t category) {
+    if (category >= TRIVIA_CATEGORY_COUNT) return;
+    trivia = TriviaState();
+    trivia.sessionCategory = category;
+    trivia.lastCategory = category;
+    triviaStatus = "";
+    triviaSave(trivia);
+    beginTriviaQuestion(millis());
+}
+
+static int triviaCategoryAt(int x, int y) {
+    if (y >= TRIVIA_CAT_Y0 && y < TRIVIA_CAT_Y0 + TRIVIA_CAT_H) {
+        if (x >= TRIVIA_CAT_X0 && x < TRIVIA_CAT_X0 + TRIVIA_CAT_W) return 0;
+        if (x >= TRIVIA_CAT_X1 && x < TRIVIA_CAT_X1 + TRIVIA_CAT_W) return 1;
+    } else if (y >= TRIVIA_CAT_Y1 && y < TRIVIA_CAT_Y1 + TRIVIA_CAT_H) {
+        if (x >= TRIVIA_CAT_X0 && x < TRIVIA_CAT_X0 + TRIVIA_CAT_W) return 2;
+        if (x >= TRIVIA_CAT_X1 && x < TRIVIA_CAT_X1 + TRIVIA_CAT_W) return 3;
+    } else if (y >= TRIVIA_CAT_Y2 && y < TRIVIA_CAT_Y2 + TRIVIA_CAT_H) {
+        if (x >= TRIVIA_CAT_WORDS_X &&
+            x < TRIVIA_CAT_WORDS_X + TRIVIA_CAT_W)
+            return 4;
+    }
+    return -1;
+}
+
+static bool triviaGameButtonHit(int x, int y) {
+    return x >= TRIVIA_GAME_X && x < TRIVIA_GAME_X + TRIVIA_GAME_W &&
+           y >= TRIVIA_GAME_Y && y < TRIVIA_GAME_Y + TRIVIA_GAME_H;
+}
+
+static bool triviaResetButtonHit(int x, int y) {
+    return x >= TRIVIA_RESET_X && x < TRIVIA_RESET_X + TRIVIA_RESET_W &&
+           y >= TRIVIA_RESET_Y && y < TRIVIA_RESET_Y + TRIVIA_RESET_H;
+}
+
+static void handleTriviaTap(int x, int y) {
+    if (triviaWaiting) return;
+    if (!trivia.haveQuestion) {
+        int cat = triviaCategoryAt(x, y);
+        if (cat >= 0) startTriviaGame((uint8_t)cat);
+        return;
+    }
+    if (!trivia.answered) {
+        if (triviaGameButtonHit(x, y)) {
+            newTriviaGame();
+            return;
+        }
+        int idx = -1;
+        if (y >= TRIVIA_OPT_Y0 && y < TRIVIA_OPT_Y0 + TRIVIA_OPT_H) {
+            if (x >= TRIVIA_OPT_X0 && x < TRIVIA_OPT_X0 + TRIVIA_OPT_W)
+                idx = 0;
+            else if (x >= TRIVIA_OPT_X1 && x < TRIVIA_OPT_X1 + TRIVIA_OPT_W)
+                idx = 1;
+        } else if (y >= TRIVIA_OPT_Y1 && y < TRIVIA_OPT_Y1 + TRIVIA_OPT_H) {
+            if (x >= TRIVIA_OPT_X0 && x < TRIVIA_OPT_X0 + TRIVIA_OPT_W)
+                idx = 2;
+            else if (x >= TRIVIA_OPT_X1 && x < TRIVIA_OPT_X1 + TRIVIA_OPT_W)
+                idx = 3;
+        }
+        if (idx >= 0) answerTrivia(idx);
+        return;
+    }
+    if (triviaResetButtonHit(x, y)) {
+        newTriviaGame();
+        return;
+    }
+    if (x >= TRIVIA_NEXT_X && x < TRIVIA_NEXT_X + TRIVIA_NEXT_W &&
+        y >= TRIVIA_NEXT_Y && y < TRIVIA_NEXT_Y + TRIVIA_NEXT_H) {
+        beginTriviaQuestion(millis());
+    }
 }
 
 static void refreshPlaybackNow() {
@@ -582,7 +797,9 @@ static void renderMain() {
                                 settings.clockChime, settings.pauseGroq,
                                 settings.playback,
                                 contentSourceName(settings.contentSource),
-                                settings.nwsMixPerDay, settings.sdEnabled);
+                                settings.nwsMixPerDay, settings.sdEnabled,
+                                String(groqModelLabel(settings.model)),
+                                settings.modelSoftLimit);
     } else if (currentMode == MODE_SCREEN) {
         stopSaver();
         refreshHeader();
@@ -601,6 +818,12 @@ static void renderMain() {
             displayShowStatic(lastThoughtText, lastThoughtMood, MODE_SCENE);
         else
             displayShowStatic("", "", MODE_SCENE);
+    } else if (currentMode == MODE_TRIVIA) {
+        stopSaver();
+        refreshHeader();
+        triviaWaiting = false;
+        triviaStatus = "";
+        renderTrivia();
     } else {
         stopSaver();
         refreshHeader();
@@ -629,7 +852,9 @@ static void changeMode(int dir) {
         checkInIgnoreStreak = 0;
     } else {
         presenceCsiStop();
+        presencePending = false;
     }
+    if (currentMode == MODE_TRIVIA) forceThink = false;
     renderMain();
     Serial.printf("[mode] %d\n", currentMode);
 }
@@ -764,17 +989,6 @@ static void answerQuestion(int choice, uint32_t nowMs) {
     Serial.printf("[question] answered %s: %s\n", label, opt);
 }
 
-static void reconcileServerQuota(int limit, int remaining) {
-    // Diagnostic only: local NVS is the authoritative cap for this device.
-    // Server headers may describe another window or shared key usage, so do
-    // not overwrite the local count (that caused post-midnight/reboot jumps).
-    if (remaining < 0 || limit < (int)settings.dailyBudget) return;
-    int serverUsed = limit - remaining;
-    if (serverUsed > 0 && serverUsed > (int)mem.dayCount) {
-        Serial.printf("[quota] server reports %d used vs local %u; keeping local\n",
-                      serverUsed, mem.dayCount);
-    }
-}
 
 // ---- chat helpers ----------------------------------------------------------
 static void redrawChat() {
@@ -967,27 +1181,18 @@ static void sendChat() {
         return;
     }
     time_t ep = time(nullptr);
-    if (ep > 1700000000) {
-        uint32_t dk = utcDayKey(ep);
-        if (dk != mem.dayKey) {
-            mem.dayKey = dk;
-            mem.dayCount = 0;
-            memorySave(mem);
-        }
-    }
-    if (mem.dayCount >= settings.dailyBudget) {
-        chatStatus = "Daily limit reached";
+    if (!quotaCanRequest()) {
+        chatStatus = mem.dayCount >= settings.dailyBudget
+                         ? "Daily limit reached"
+                         : "All models at limit";
         redrawChat();
         return;
     }
-    mem.dayCount++;
-    memorySave(mem);
-    refreshHeader();
     chatWaiting = true;
     chatStatus = "";
     redrawChat();
     ChatReply r = chatSend(settings, mem, msg, checkInCtx);
-    reconcileServerQuota(r.quotaLimit, r.quotaRemaining);
+    syncQuotaToMem(true);
     chatWaiting = false;
     if (r.ok) {
         if (checkInCtx.length() > 0) finishCheckInOutcome(1);
@@ -1425,7 +1630,8 @@ static bool handleUiTap(int x, int y) {
         } else if (!settingsOpen && x >= 126 && x < 148) {
             if (!asleep) openChat();
             return true;
-        } else if (!settingsOpen && !asleep && x >= HDR_REFRESH_X &&
+        } else if (!settingsOpen && !asleep && currentMode != MODE_TRIVIA &&
+                   x >= HDR_REFRESH_X &&
                    x < HDR_REFRESH_X + HDR_REFRESH_W) {
             refreshPlaybackNow();
         } else if (weatherValid && weatherHasAlerts &&
@@ -1450,6 +1656,11 @@ static bool handleUiTap(int x, int y) {
             }
             renderMain();
         }
+        return true;
+    }
+
+    if (!settingsOpen && currentMode == MODE_TRIVIA) {
+        handleTriviaTap(x, y);
         return true;
     }
 
@@ -1660,7 +1871,7 @@ static bool handleUiTap(int x, int y) {
                 Serial.printf("[playback] %s\n",
                               settings.playback ? "on" : "off");
             }
-        } else {  // page 7: clear conversation / content source
+        } else if (settingsPage == 6) {  // page 7: clear conversation / content source
             if (row == 0) {
                 chatClearAll();
                 Serial.println("[cmd] conversation cleared");
@@ -1684,6 +1895,30 @@ static bool handleUiTap(int x, int y) {
                 if (settings.sdEnabled) sdInit();
                 Serial.printf("[sd] setting %s\n",
                               settings.sdEnabled ? "on" : "off");
+            }
+        } else {  // page 8: preferred Groq model + per-model switch cap
+            if (row == 0 && (leftArrow || rightArrow)) {
+                int idx = settings.model;
+                if (rightArrow)
+                    idx = (idx + 1) % GROQ_MODEL_COUNT;
+                else
+                    idx = (idx + GROQ_MODEL_COUNT - 1) % GROQ_MODEL_COUNT;
+                settings.model = (uint8_t)idx;
+                saveSettings(settings);
+                Serial.printf("[model] preferred %s (id %s)\n",
+                              groqModelName(settings.model),
+                              groqModelId(settings.model));
+            } else if (row == 1) {
+                int delta = rightArrow ? 5 : (leftArrow ? -5 : 0);
+                if (delta) {
+                    int v = (int)settings.modelSoftLimit + delta;
+                    if (v < MIN_MODEL_SOFT_LIMIT) v = MIN_MODEL_SOFT_LIMIT;
+                    if (v > MAX_MODEL_SOFT_LIMIT) v = MAX_MODEL_SOFT_LIMIT;
+                    settings.modelSoftLimit = (uint8_t)v;
+                    saveSettings(settings);
+                    Serial.printf("[model] switch-at %u per model\n",
+                                  (unsigned)settings.modelSoftLimit);
+                }
             }
         }
         renderMain();
@@ -1784,19 +2019,19 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
             nextThoughtAt = nowMs + 30000UL;
             return;
         }
-        if (mem.dayCount >= settings.dailyBudget) {
-            nextThoughtAt = nowMs + (uint32_t)(nextUtcMidnight(epoch) - epoch + 2) * 1000UL;
+        if (!quotaCanRequest()) {
+            time_t next = nextUtcMidnight(epoch);
+            uint32_t qr = groqNextResetEpoch(epoch, settings.modelSoftLimit);
+            if (qr > (uint32_t)epoch && qr < (uint32_t)next)
+                next = (time_t)qr;
+            nextThoughtAt = nowMs +
+                            (uint32_t)((int32_t)(next - epoch) + 2) * 1000UL;
             return;
         }
     }
     wifiWarned = false;
 
     String category = pickCategory(mem);
-    if (!demo) {
-        mem.dayCount++;
-        memorySave(mem);
-        refreshHeader();
-    }
 
     int rssi = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0;
     time_t t = tValid ? epoch : (time_t)0;
@@ -1863,7 +2098,7 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
             nextCsiStartTryAt = nowMs + 60000UL;
         }
     }
-    reconcileServerQuota(r.quotaLimit, r.quotaRemaining);
+    syncQuotaToMem(true);
 
     if (r.ok) {
         memoryAddThought(mem, r.thought, r.mood, r.wonder, t);
@@ -1906,6 +2141,7 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
 }
 
 static void maybeFetchWeather(uint32_t nowMs) {
+    if (currentMode == MODE_TRIVIA) return;
     if (!settings.hasGps()) return;
     if (WiFi.status() != WL_CONNECTED) return;
     if (settingsOpen || editorOpen || displayTypingActive()) return;
@@ -1994,9 +2230,23 @@ static void printStatus(uint32_t nowMs) {
     Serial.printf("Wake/sleep: %s / %s  TZ: %s  budget: %u\n",
                   settings.wakeTime.c_str(), settings.sleepTime.c_str(),
                   settings.tz.c_str(), settings.dailyBudget);
-    Serial.printf("Today (UTC): %u/%u  boot: %u  total thoughts: %u\n",
+    Serial.printf("Today total: %u/%u  boot: %u  total thoughts: %u\n",
                   mem.dayCount, settings.dailyBudget, mem.bootCount,
                   mem.totalThoughts);
+    time_t qep = ep;
+    Serial.printf("Model: preferred %s (%s), switch at %u/model\n",
+                  groqModelName(settings.model), groqModelId(settings.model),
+                  (unsigned)settings.modelSoftLimit);
+    Serial.printf("Quota models: %s %u/%u, %s %u/%u, %s %u/%u\n",
+                  groqModelName(0), groqModelUsed(0), groqModelLimit(0),
+                  groqModelName(1), groqModelUsed(1), groqModelLimit(1),
+                  groqModelName(2), groqModelUsed(2), groqModelLimit(2));
+    for (int mi = 0; mi < GROQ_MODEL_COUNT; mi++) {
+        uint32_t ra = groqModelResetAt(mi);
+        if (ra != 0 && tv && ra > (uint32_t)qep)
+            Serial.printf("  %s reset in %lds\n", groqModelName(mi),
+                          (long)(ra - (uint32_t)qep));
+    }
     Serial.printf("Colors: bg %s, text %s  typing:%s fx:%s scroll:%s\n",
                   displayBgName(settings.bgColor),
                   displayTextName(settings.textColor),
@@ -2016,6 +2266,9 @@ static void printStatus(uint32_t nowMs) {
     Serial.printf("CSI diagnostic: %s\n",
                   presenceCsiRunning() ? "running" : "off");
     Serial.printf("SD card: %s\n", sdStatus().c_str());
+    Serial.printf("Trivia: score=%u/%u streak=%u best=%u\n",
+                  (unsigned)trivia.correct, (unsigned)trivia.asked,
+                  (unsigned)trivia.streak, (unsigned)trivia.bestStreak);
     nvs_stats_t st;
     if (nvs_get_stats(nullptr, &st) == ESP_OK) {
         Serial.printf("NVS: used=%u free=%u total=%u namespaces=%u\n",
@@ -2059,7 +2312,7 @@ static void handleSerialLine(String line) {
     String cmd = line;
     cmd.toLowerCase();
     if (cmd == "help") {
-        Serial.println("commands: status, prompt, think, mode, invert, rgb, demo, portal, presence, csitest, csistat, csical, csistop, resetmem, resetquota, clearhist, clearchat, reboot");
+        Serial.println("commands: status, prompt, think, mode, invert, rgb, demo, portal, presence, csitest, csistat, csical, csistop, resetmem, resetquota, clearhist, clearchat, triviareset, reboot");
     } else if (cmd == "status") {
         printStatus(millis());
     } else if (cmd == "prompt") {
@@ -2122,10 +2375,17 @@ static void handleSerialLine(String line) {
         }
     } else if (cmd == "resetmem") {
         memoryReset(mem);
+        groqQuotaReset();
+        mem.dayCount = 0;
+        memorySave(mem);
         refreshHeader();
         Serial.println("[cmd] memory cleared");
     } else if (cmd == "resetquota") {
-        memoryResetQuota(mem);
+        groqQuotaReset();
+        time_t rqEp = time(nullptr);
+        mem.dayKey = rqEp > 1700000000 ? utcDayKey(rqEp) : 0;
+        mem.dayCount = 0;
+        memorySave(mem);
         refreshHeader();
         Serial.println("[cmd] quota reset");
     } else if (cmd == "clearhist") {
@@ -2133,6 +2393,11 @@ static void handleSerialLine(String line) {
         Serial.println("[cmd] history cleared");
     } else if (cmd == "clearchat") {
         chatClearAll();
+    } else if (cmd == "triviareset") {
+        triviaReset(trivia);
+        triviaStatus = "";
+        if (currentMode == MODE_TRIVIA) renderMain();
+        Serial.println("[cmd] trivia reset");
     } else if (cmd == "reboot") {
         ESP.restart();
     } else if (cmd.length() > 0) {
@@ -2179,10 +2444,13 @@ void setup() {
                        displayMoodColor("curious"));
 
     memoryLoad(mem);
+    groqQuotaLoad();
+    mem.dayCount = groqTotalUsed();
     historyLoad();
     loadAlertState();
     loadQuestionState();
     chatLoad();
+    triviaLoad(trivia);
     sdSetEnabled(settings.sdEnabled);
     if (settings.sdEnabled) sdInit();
     Serial.printf("boot #%u, total thoughts: %u, history: %d\n", mem.bootCount,
@@ -2301,18 +2569,39 @@ void loop() {
         qPendingIcon = (q.q[0] != '\0' && q.answer < 0);
     }
 
-    // ---- UTC day boundary / quota reset -------------------------------------
+    // ---- UTC day / per-model quota reset timers ------------------------------
+    // No hard local zeroing here: each model's used count comes from Groq's
+    // response headers and resets on its own server reset timer (UTC day only
+    // as a fallback when no reset header has been seen).
     if (timeValid) {
+        bool hadCapacity = mem.dayCount < settings.dailyBudget &&
+                           groqQuotaHasCapacity(settings.modelSoftLimit);
+        bool tickChanged = groqQuotaTick(cachedEpoch);
         uint32_t dk = utcDayKey(cachedEpoch);
+        bool changed = tickChanged;
         if (dk != mem.dayKey) {
-            bool wasCapped = mem.dayCount >= settings.dailyBudget;
             mem.dayKey = dk;
-            mem.dayCount = 0;
-            memorySave(mem);
-            Serial.printf("[day] new UTC day %u; quota reset\n", dk);
-            refreshHeader();
-            if (wasCapped) nextThoughtAt = nowMs + 5000UL;
+            changed = true;
+            Serial.printf("[day] UTC day %u (per-model server reset timers govern quota)\n",
+                          dk);
         }
+        uint16_t total = groqTotalUsed();
+        if (total != mem.dayCount) {
+            mem.dayCount = total;
+            changed = true;
+        }
+        bool hasCapacity = mem.dayCount < settings.dailyBudget &&
+                           groqQuotaHasCapacity(settings.modelSoftLimit);
+        if (changed) {
+            memorySave(mem);
+            refreshHeader();
+            Serial.printf("[quota] total %u/%u | %s %u/%u | %s %u/%u | %s %u/%u\n",
+                          mem.dayCount, settings.dailyBudget,
+                          groqModelName(0), groqModelUsed(0), groqModelLimit(0),
+                          groqModelName(1), groqModelUsed(1), groqModelLimit(1),
+                          groqModelName(2), groqModelUsed(2), groqModelLimit(2));
+        }
+        if (!hadCapacity && hasCapacity) nextThoughtAt = nowMs + 5000UL;
     }
 
     // ---- WiFi reconnect / NTP retry ----------------------------------------
@@ -2501,7 +2790,8 @@ void loop() {
             haveThought = true;
             int cannedMode = (currentMode == MODE_SCREEN ||
                               currentMode == MODE_SCENE ||
-                              currentMode == MODE_PRESENCE)
+                              currentMode == MODE_PRESENCE ||
+                              currentMode == MODE_TRIVIA)
                                  ? MODE_CALM
                                  : currentMode;
             displayStartTyping(text, mood, nowMs, cannedMode);
@@ -2574,7 +2864,8 @@ void loop() {
 
     // ---- one-time alert notice / hourly clock chime -------------------------
     bool overlayNow = settingsOpen || editorOpen || historyOpen ||
-                      questionOpen || chatOpen || checkInOpen;
+                      questionOpen || chatOpen || checkInOpen ||
+                      currentMode == MODE_TRIVIA;
     if (!overlayNow) {
         maybeAnnounceAlert(nowMs);
         if (!announceActive && newHour && settings.clockChime) {
@@ -2597,7 +2888,7 @@ void loop() {
     if (!questionOpen && !checkInOpen && !presencePending && !q.shown &&
         q.q[0] != '\0' && q.answer < 0 && curLocalDay != 0 &&
         q.dayKey == curLocalDay && !settingsOpen && !editorOpen &&
-        !historyOpen && !chatOpen) {
+        !historyOpen && !chatOpen && currentMode != MODE_TRIVIA) {
         openQuestionScreen(nowMs);
         delay(8);
         return;
@@ -2662,7 +2953,7 @@ void loop() {
     }
     if (presencePending && !settingsOpen && !editorOpen && !historyOpen &&
         !questionOpen && !chatOpen && !announceActive && !asleep &&
-        !displayTypingActive()) {
+        !displayTypingActive() && currentMode != MODE_TRIVIA) {
         presencePending = false;
         openCheckIn(nowMs);
         setBacklight(255);
@@ -2691,7 +2982,7 @@ void loop() {
     if (settings.playback && haveThought && !settingsOpen && !editorOpen &&
         !historyOpen && !questionOpen && !chatOpen && !checkInOpen &&
         !presencePending && !announceActive && !asleep &&
-        !transientReplyActive) {
+        !transientReplyActive && currentMode != MODE_TRIVIA) {
         if (displayTakePlaybackDue()) {
             int nextIdx = playbackIndex + 1;
             if (nextIdx < historyCount()) {
@@ -2722,6 +3013,8 @@ void loop() {
     } else if (currentMode == MODE_SCENE ||
                currentMode == MODE_PRESENCE) {
         desired = 255;  // keep the room scene readable
+    } else if (currentMode == MODE_TRIVIA) {
+        desired = 255;
     } else if (currentMode >= MODE_ROBOT && currentMode <= MODE_WEATHER) {
         desired = 255;  // replay typing modes stay readable
     } else if (nowMs - lastThoughtShownAt < 20000UL) {
@@ -2735,7 +3028,7 @@ void loop() {
     if ((nowMs >= nextThoughtAt || forceThink) && !displayTypingActive() &&
         !settingsOpen && !editorOpen && !historyOpen && !questionOpen &&
         !chatOpen && !checkInOpen && !presencePending && !announceActive &&
-        (!settings.pauseGroq || forceThink)) {
+        currentMode != MODE_TRIVIA && (!settings.pauseGroq || forceThink)) {
         bool forced = forceThink;
         forceThink = false;
         doThought(nowMs, timeValid, cachedEpoch, forced);

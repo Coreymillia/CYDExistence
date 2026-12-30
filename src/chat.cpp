@@ -6,6 +6,7 @@
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include "sd_store.h"
+#include "groq_client.h"
 
 static const int CHAT_MAX_MSGS = 8;
 static char chatRole[CHAT_MAX_MSGS];
@@ -314,7 +315,6 @@ ChatReply chatSend(const Settings& s, const Memory& m, const String& userText,
     instructions += msg;
 
     JsonDocument req;
-    req["model"] = GROQ_MODEL;
     JsonArray msgs = req["messages"].to<JsonArray>();
     for (int i = 0; i < chatCount; i++) {
         JsonObject o = msgs.add<JsonObject>();
@@ -327,68 +327,24 @@ ChatReply chatSend(const Settings& s, const Memory& m, const String& userText,
     size_t promptChars = instructions.length() + msg.length();
     for (int i = 0; i < chatCount; i++)
         promptChars += strlen(chatText[i]);
-    int maxOut =
-        groqCompletionBudget(promptChars, CHAT_MAX_COMPLETION_TOKENS);
-    req["max_completion_tokens"] = maxOut;
-    req["reasoning_effort"] = "low";
-    req["reasoning_format"] = "hidden";
 
-    String body;
-    serializeJson(req, body);
-
-    WiFiClientSecure client;
-    client.setInsecure();
-    client.setTimeout(20000);
-    HTTPClient http;
-    http.setTimeout(25000);
-    http.setReuse(false);
-    if (!http.begin(client, GROQ_ENDPOINT)) {
-        out.error = "HTTP begin failed";
+    GroqReply gr = groqComplete(s, req, promptChars,
+                                CHAT_MAX_COMPLETION_TOKENS);
+    out.httpCode = gr.httpCode;
+    out.quotaLimit = gr.quotaLimit;
+    out.quotaRemaining = gr.quotaRemaining;
+    if (!gr.ok) {
+        out.error = gr.error.length() ? gr.error : String("Groq request failed");
         return out;
     }
-    const char* tracked[] = {"x-ratelimit-limit-requests",
-                             "x-ratelimit-remaining-requests"};
-    http.collectHeaders(tracked, 2);
-    http.addHeader("Content-Type", "application/json");
-    http.addHeader("Authorization", "Bearer " + s.groqKey);
-    http.addHeader("User-Agent", "CYD-Existence/1.0");
-    int code = http.POST(body);
-    out.httpCode = code;
-    if (code <= 0) {
-        out.error = "HTTP request failed: " + String(code);
-        http.end();
-        return out;
-    }
-    String lim = http.header("x-ratelimit-limit-requests");
-    String rem = http.header("x-ratelimit-remaining-requests");
-    if (lim.length() > 0 && rem.length() > 0) {
-        out.quotaLimit = lim.toInt();
-        out.quotaRemaining = rem.toInt();
-    }
-    String payload = http.getString();
-    http.end();
-
-    JsonDocument resp;
-    DeserializationError jerr = deserializeJson(resp, payload);
-    if (jerr) {
-        out.error = "JSON parse failed";
-        return out;
-    }
-    if (code != 200) {
-        const char* detail = resp["error"]["message"] | "";
-        out.error = "Groq HTTP " + String(code);
-        if (detail && detail[0]) out.error += String(": ") + detail;
-        return out;
-    }
-    const char* cstr = resp["choices"][0]["message"]["content"] | "";
-    const char* finish = resp["choices"][0]["finish_reason"] | "";
-    String reply = cleanAscii(String(cstr), 190);
+    String reply = cleanAscii(gr.content, 190);
     if (reply.length() == 0) {
         Serial.printf(
-            "[groq] chat empty content: finish=%s maxOut=%d promptTok=%d "
-            "completionTok=%d\n",
-            finish, maxOut, resp["usage"]["prompt_tokens"] | 0,
-            resp["usage"]["completion_tokens"] | 0);
+            "[groq] chat empty content: finish=%s maxOut=%d promptTok=%lu "
+            "completionTok=%lu model=%s\n",
+            gr.finishReason.length() ? gr.finishReason.c_str() : "?",
+            gr.maxCompletion, (unsigned long)gr.promptTokens,
+            (unsigned long)gr.completionTokens, gr.modelName.c_str());
         out.error = "Groq reply was empty";
         return out;
     }

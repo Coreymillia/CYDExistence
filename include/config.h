@@ -32,18 +32,24 @@
 #define DEF_WAKE   "08:00"
 #define DEF_SLEEP  "23:00"
 #define DEF_TZ     "EST5EDT,M3.2.0,M11.1.0"
-#define DEF_BUDGET 100
-#define MAX_BUDGET 100
+#define DEF_BUDGET 300
+#define MAX_BUDGET 300
 #define DEF_BG_COLOR   0
 #define DEF_TEXT_COLOR 0
 
-// Groq free tier is 100 requests/day shared by a key, resetting at midnight
-// UTC. The device can be configured up to that full 100/day allowance.
+// Groq free tier provides separate request quotas per model (observed 100/day
+// per model). The device rotates across three free models with automatic
+// failover, for up to 300 requests/day when all three are available.
 #define GROQ_ENDPOINT "https://api.groq.com/openai/v1/chat/completions"
-#define GROQ_DAILY_LIMIT 100
+#define GROQ_MODEL_DAILY_LIMIT 100   // fallback until server headers report a limit
+#define GROQ_MODEL_COUNT 3
+#define DEF_MODEL_SOFT_LIMIT 90      // switch models at 90/100, leaving 10 spare
+#define MIN_MODEL_SOFT_LIMIT 10
+#define MAX_MODEL_SOFT_LIMIT 100
 #define GROQ_MODEL    "openai/gpt-oss-20b"
 #define GROQ_MAX_COMPLETION_TOKENS 512
 #define CHAT_MAX_COMPLETION_TOKENS 320
+#define TRIVIA_MAX_COMPLETION_TOKENS 360
 // Project-wide ceiling for a single Groq request (prompt + completion).
 // Completion caps are reduced when the prompt is large. The estimate allows
 // enough completion tokens for gpt-oss hidden reasoning as well as the reply.
@@ -101,6 +107,38 @@ static inline int groqCompletionBudget(size_t promptChars,
 #define CHAT_ROW_GAP 3
 #define CHAT_MAX_INPUT 120
 
+// Trivia screen layout (content area, global screen coordinates)
+#define TRIVIA_CARD_X 8
+#define TRIVIA_CARD_Y 54
+#define TRIVIA_CARD_W 304
+#define TRIVIA_CARD_H 64
+#define TRIVIA_OPT_X0 8
+#define TRIVIA_OPT_X1 162
+#define TRIVIA_OPT_W 150
+#define TRIVIA_OPT_Y0 122
+#define TRIVIA_OPT_Y1 160
+#define TRIVIA_OPT_H 34
+#define TRIVIA_GAME_X 100
+#define TRIVIA_GAME_Y 200
+#define TRIVIA_GAME_W 120
+#define TRIVIA_GAME_H 28
+#define TRIVIA_NEXT_X 8
+#define TRIVIA_NEXT_Y 180
+#define TRIVIA_NEXT_W 190
+#define TRIVIA_NEXT_H 32
+#define TRIVIA_RESET_X 204
+#define TRIVIA_RESET_Y 180
+#define TRIVIA_RESET_W 108
+#define TRIVIA_RESET_H 32
+#define TRIVIA_CAT_X0 8
+#define TRIVIA_CAT_X1 164
+#define TRIVIA_CAT_W 148
+#define TRIVIA_CAT_Y0 94
+#define TRIVIA_CAT_Y1 128
+#define TRIVIA_CAT_Y2 162
+#define TRIVIA_CAT_H 30
+#define TRIVIA_CAT_WORDS_X 86
+
 // Check-in prompt card (content area, global screen coordinates)
 #define CHECKIN_CARD_X 14
 #define CHECKIN_CARD_Y 42
@@ -132,7 +170,7 @@ static inline int groqCompletionBudget(size_t promptChars,
 #define SET_ROW_H    32
 #define SET_ROW_GAP  36
 #define SET_ROW_COUNT 5
-#define SETTINGS_PAGES 7
+#define SETTINGS_PAGES 8
 
 // Arrow hit zones inside an adjustable settings row (offsets from SET_ROW_X)
 #define SET_ARROW_LEFT_OFF  242
@@ -195,7 +233,8 @@ static inline int groqCompletionBudget(size_t promptChars,
 #define MODE_SCREEN 5
 #define MODE_SCENE  6
 #define MODE_PRESENCE 7
-#define MODE_MAX   7
+#define MODE_TRIVIA 8
+#define MODE_MAX   8
 
 // Setup portal
 #define PORTAL_IP "192.168.4.1"

@@ -40,6 +40,8 @@ Settings loadSettings() {
     s.contentSource = p.getUChar("src", CONTENT_CHATBOT);
     s.nwsMixPerDay = p.getUChar("nws", DEF_NWS_MIX_PER_DAY);
     s.sdEnabled = p.getBool("sd", true);
+    s.model = p.getUChar("mdl", 0);
+    s.modelSoftLimit = p.getUChar("mcap", DEF_MODEL_SOFT_LIMIT);
     s.latitude = p.getString("lat", "");
     s.longitude = p.getString("lon", "");
     p.end();
@@ -52,11 +54,16 @@ Settings loadSettings() {
     if (s.contentSource >= CONTENT_SOURCE_COUNT) s.contentSource = CONTENT_CHATBOT;
     if (s.nwsMixPerDay > MAX_NWS_MIX_PER_DAY)
         s.nwsMixPerDay = DEF_NWS_MIX_PER_DAY;
+    if (s.model >= GROQ_MODEL_COUNT) s.model = 0;
+    if (s.modelSoftLimit < MIN_MODEL_SOFT_LIMIT ||
+        s.modelSoftLimit > MAX_MODEL_SOFT_LIMIT)
+        s.modelSoftLimit = DEF_MODEL_SOFT_LIMIT;
     bool budgetMigrated = false;
-    if (budgetRev < 1) {
-        // Version 1 raised the software cap from 75 to the full free-tier 100.
-        // Old saved 75 (default/cap) migrates once to 100.
-        if (s.dailyBudget == 75) s.dailyBudget = 100;
+    if (budgetRev < 2) {
+        // Version 1 raised the software cap from 75 to 100 (one model).
+        // Version 2 uses three free models (100 each) -> 300/day software cap.
+        if (budgetRev < 1 && s.dailyBudget == 75) s.dailyBudget = 100;
+        if (s.dailyBudget == 100) s.dailyBudget = DEF_BUDGET;
         budgetMigrated = true;
     }
     if (s.dailyBudget < 1) s.dailyBudget = 1;
@@ -83,7 +90,7 @@ void saveSettings(const Settings& s) {
     p.putString("sleep", s.sleepTime);
     p.putString("tz", s.tz);
     p.putUShort("budget", s.dailyBudget);
-    p.putUChar("brev", 1);
+    p.putUChar("brev", 2);
     p.putBool("demo", s.demoMode);
     p.putBool("invert", s.invertDisplay);
     p.putBool("rgbswap", s.colorSwap);
@@ -103,6 +110,8 @@ void saveSettings(const Settings& s) {
     p.putUChar("src", s.contentSource);
     p.putUChar("nws", s.nwsMixPerDay);
     p.putBool("sd", s.sdEnabled);
+    p.putUChar("mdl", s.model);
+    p.putUChar("mcap", s.modelSoftLimit);
     p.putString("lat", s.latitude);
     p.putString("lon", s.longitude);
     p.end();
