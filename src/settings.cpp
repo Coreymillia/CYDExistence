@@ -20,6 +20,7 @@ Settings loadSettings() {
     s.sleepTime = p.getString("sleep", DEF_SLEEP);
     s.tz = p.getString("tz", DEF_TZ);
     s.dailyBudget = p.getUShort("budget", DEF_BUDGET);
+    uint8_t budgetRev = p.getUChar("brev", 0);
     s.demoMode = p.getBool("demo", false);
     s.invertDisplay = p.getBool("invert", false);
     s.colorSwap = p.getBool("rgbswap", false);
@@ -45,6 +46,13 @@ Settings loadSettings() {
     if (s.textColor >= 8) s.textColor = DEF_TEXT_COLOR;
     if (s.scrollSpeed > 2) s.scrollSpeed = 1;
     if (s.sleepStyle > 2) s.sleepStyle = 2;
+    bool budgetMigrated = false;
+    if (budgetRev < 1) {
+        // Version 1 raised the software cap from 75 to the full free-tier 100.
+        // Old saved 75 (default/cap) migrates once to 100.
+        if (s.dailyBudget == 75) s.dailyBudget = 100;
+        budgetMigrated = true;
+    }
     if (s.dailyBudget < 1) s.dailyBudget = 1;
     if (s.dailyBudget > MAX_BUDGET) s.dailyBudget = MAX_BUDGET;
     if (parseHHMM(s.wakeTime, -1) < 0) s.wakeTime = DEF_WAKE;
@@ -55,6 +63,7 @@ Settings loadSettings() {
         s.latitude = "";
     if (s.longitude.length() && !parseCoord(s.longitude, -180.0f, 180.0f, tmp))
         s.longitude = "";
+    if (budgetMigrated) saveSettings(s);
     return s;
 }
 
@@ -68,6 +77,7 @@ void saveSettings(const Settings& s) {
     p.putString("sleep", s.sleepTime);
     p.putString("tz", s.tz);
     p.putUShort("budget", s.dailyBudget);
+    p.putUChar("brev", 1);
     p.putBool("demo", s.demoMode);
     p.putBool("invert", s.invertDisplay);
     p.putBool("rgbswap", s.colorSwap);

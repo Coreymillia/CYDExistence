@@ -19,6 +19,11 @@ String chatLastReply();
 String chatLastUser();
 String chatPromptContext();  // optional context line for private thoughts
 
+// Stores a local (non-Groq) conversation turn in the persistent chat history.
+void chatAppendLocal(const String& userText, const String& reply);
+
 // Sends one chat turn to Groq and appends both messages to history on success.
-// The caller is responsible for reserving the daily request budget.
-ChatReply chatSend(const Settings& s, const Memory& m, const String& userText);
+// The caller is responsible for reserving the daily request budget. Optional
+// context describes a check-in question the user is replying to.
+ChatReply chatSend(const Settings& s, const Memory& m, const String& userText,
+                   const String& context = "");

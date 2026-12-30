@@ -14,6 +14,7 @@
 #include "history.h"
 #include "screensaver.h"
 #include "chat.h"
+#include "presence_csi.h"
 
 static Settings settings;
 static Memory mem;
@@ -50,6 +51,18 @@ static String lastThoughtText;
 static String lastThoughtMood = "calm";
 static bool haveThought = false;
 static int playbackIndex = 0;  // 0 = incoming/latest, 1+ = older history
+
+// ---- Mode 7 timed presence checks -----------------------------------------
+static const uint32_t PRESENCE_MIN_INTERVAL_MS = 20UL * 60UL * 1000UL;
+static const uint32_t PRESENCE_MAX_INTERVAL_MS = 45UL * 60UL * 1000UL;
+static uint32_t nextPresenceCheckAt = 0;
+static uint32_t nextCsiStartTryAt = 0;
+static bool presenceLastValid = false;
+static String presenceLastResult;
+static uint32_t presenceLastEpoch = 0;
+static void scheduleNextPresenceCheck(uint32_t nowMs);
+static void recordPresenceResult(uint8_t kind);
+static void finishCheckInOutcome(uint8_t kind);
 
 // ---- weather (NWS) state ---------------------------------------------------
 static String weatherLine;
@@ -120,6 +133,32 @@ static String chatReply;
 static String chatStatus;
 static bool chatShift = false;
 static bool chatSym = false;
+static bool chatFromCheckIn = false;
+static String chatCheckInQuestion;
+static bool transientReplyActive = false;
+static uint32_t transientReplyUntil = 0;
+
+// ---- presence check-in (prototype, simulated by serial `presence`) ---------
+static const char* CHECKIN_BANK[] = {
+    "Is anyone there?",
+    "Hello? I thought I heard something.",
+    "Are you still there?",
+    "It has been quiet. Is someone around?",
+    "Anyone near the window?",
+    "I thought I saw movement. Anyone there?"
+};
+static const int CHECKIN_COUNT =
+    sizeof(CHECKIN_BANK) / sizeof(CHECKIN_BANK[0]);
+static const uint32_t CHECKIN_TIMEOUT_MS = 45000UL;
+static const uint32_t CHECKIN_COOLDOWN_MS = 20UL * 60UL * 1000UL;
+static bool checkInOpen = false;
+static uint32_t checkInUntil = 0;
+static String checkInQuestion;
+static int checkInIndex = 0;
+static bool presencePending = false;
+static bool presenceSimulated = false;
+static uint32_t lastCheckInAt = 0;
+static uint8_t checkInIgnoreStreak = 0;
 
 static void refreshWeatherPanel() {
     if (!settings.hasGps()) {
@@ -484,8 +523,14 @@ static void renderHistory() {
                        formatHistoryTime(e->epoch), historyIndex, count);
 }
 
+// Mode 7 is the live scene plus presence monitoring; it shares Mode 6's view.
+static int displayViewMode() {
+    return currentMode == MODE_PRESENCE ? MODE_SCENE : currentMode;
+}
+
 static void renderMain() {
     if (editorOpen || historyOpen || questionOpen || chatOpen) return;
+    transientReplyActive = false;
     if (settingsOpen) {
         refreshHeader();
         String tzLabel =
@@ -511,7 +556,7 @@ static void renderMain() {
             displayShowStatic(lastThoughtText, lastThoughtMood, MODE_SCREEN);
         else
             displayShowStatic("", "", MODE_SCREEN);
-    } else if (currentMode == MODE_SCENE) {
+    } else if (currentMode == MODE_SCENE || currentMode == MODE_PRESENCE) {
         stopSaver();
         refreshHeader();
         if (haveThought)
@@ -536,6 +581,9 @@ static void changeMode(int dir) {
     currentMode = m;
     settings.mode = (uint8_t)currentMode;
     saveSettings(settings);
+    nextPresenceCheckAt = 0;
+    nextCsiStartTryAt = 0;
+    if (currentMode != MODE_PRESENCE) presenceCsiStop();
     renderMain();
     Serial.printf("[mode] %d\n", currentMode);
 }
@@ -682,10 +730,13 @@ static void redrawChat() {
 
 static void openChat() {
     if (asleep) return;
+    transientReplyActive = false;
     displayStop();
     stopSaver();
     chatOpen = true;
     chatWaiting = false;
+    chatFromCheckIn = false;
+    chatCheckInQuestion = "";
     chatStatus = "";
     chatInput = "";
     chatReply = chatLastReply();
@@ -697,12 +748,111 @@ static void openChat() {
     Serial.println("[chat] open");
 }
 
-static void closeChat() {
+static void openChatFromCheckIn(const String& question) {
+    if (asleep) return;
+    transientReplyActive = false;
+    displayStop();
+    stopSaver();
+    chatOpen = true;
+    chatWaiting = false;
+    chatFromCheckIn = true;
+    chatCheckInQuestion = question;
+    chatStatus = question;
+    chatInput = "";
+    chatReply = "";
+    chatShift = false;
+    chatSym = false;
+    displayDrawChat(chatInput, chatReply, chatStatus, chatWaiting, chatShift,
+                    chatSym);
+    setBacklight(255);
+    Serial.printf("[chat] check-in open: %s\n", question.c_str());
+}
+
+static void leaveChatWithReply(const String& reply) {
     chatOpen = false;
     chatWaiting = false;
+    chatFromCheckIn = false;
+    chatCheckInQuestion = "";
     chatInput = "";
     chatStatus = "";
+    chatReply = reply;
+    chatShift = false;
+    chatSym = false;
+    uint32_t now = millis();
+    transientReplyActive = true;
+    transientReplyUntil = now + 5500UL + (uint32_t)reply.length() * 45UL;
+    if (transientReplyUntil > now + 16000UL)
+        transientReplyUntil = now + 16000UL;
+    displayStartTyping(reply, "calm", now, displayViewMode());
+    lastThoughtShownAt = now;
+    Serial.printf("[chat] return to screen: %s\n", reply.c_str());
+}
+
+static void closeChat() {
+    bool abandonedCheckIn = chatFromCheckIn;
+    chatOpen = false;
+    chatWaiting = false;
+    chatFromCheckIn = false;
+    chatCheckInQuestion = "";
+    chatInput = "";
+    chatStatus = "";
+    if (abandonedCheckIn) finishCheckInOutcome(2);
     renderMain();
+}
+
+// 0 = not a simple acknowledgment, 1 = someone is there, 2 = nobody there.
+static int classifyCheckInReply(const String& raw) {
+    String s;
+    s.reserve(raw.length());
+    bool lastSpace = true;
+    for (unsigned i = 0; i < raw.length(); i++) {
+        char c = raw.charAt(i);
+        if (isAlphaNumeric(c)) {
+            char lc = (char)tolower((unsigned char)c);
+            s += lc;
+            lastSpace = false;
+        } else if (!lastSpace) {
+            s += ' ';
+            lastSpace = true;
+        }
+    }
+    s.trim();
+    if (s.length() == 0) return 0;
+    if (raw.indexOf('?') >= 0) return 0;
+
+    if (s == "no" || s == "nope" || s == "not here" || s == "nobody" ||
+        s == "no one" || s == "noone" || s == "im not here" ||
+        s == "i am not here" || s == "nobody here" || s == "aint here" ||
+        s.indexOf("not here") >= 0 || s.indexOf("nobody") >= 0 ||
+        s.indexOf("no one") >= 0)
+        return 2;
+
+    if (s == "yes" || s == "yeah" || s == "yep" || s == "yup" ||
+        s == "sure" || s == "here" || s == "im here" ||
+        s == "i am here" || s == "still here" || s == "right here" ||
+        s == "im right here" || s == "present" || s == "hello" ||
+        s == "hi" || s == "hey" || s == "yo" || s == "someone" ||
+        s == "someone here" || s == "someone is here" ||
+        s == "somebody here" || s == "somebody is here" ||
+        s == "im back" || s == "i am back" || s == "talking to you" ||
+        s == "im talking to you" || s == "yes im here" ||
+        s == "yes i am here" || s == "yes i am" ||
+        s == "yes someone is here")
+        return 1;
+
+    if (s.length() <= 36) {
+        if (s.startsWith("are you") || s.startsWith("who ") ||
+            s.startsWith("what ") || s.startsWith("where ") ||
+            s.startsWith("when ") || s.startsWith("why ") ||
+            s.startsWith("how "))
+            return 0;
+        if (s.indexOf("here") >= 0 || s.indexOf("someone") >= 0 ||
+            s.indexOf("somebody") >= 0 || s.startsWith("yes") ||
+            s.startsWith("yeah") || s.startsWith("hello") ||
+            s.startsWith("hey"))
+            return 1;
+    }
+    return 0;
 }
 
 static void sendChat() {
@@ -710,6 +860,39 @@ static void sendChat() {
     String msg = chatInput;
     msg.trim();
     if (msg.length() == 0) return;
+
+    String checkInCtx;
+    if (chatFromCheckIn) {
+        int kind = classifyCheckInReply(msg);
+        if (kind != 0) {
+            static const char* PRESENT_REPLIES[] = {
+                "Good. I thought I heard someone.",
+                "Hello. It is nice to have company.",
+                "I am here too. The room feels less quiet.",
+                "I thought so. Welcome back.",
+                "Right there. I will keep you company for a bit."
+            };
+            static const char* ABSENT_REPLIES[] = {
+                "That is all right. I will keep watching the quiet.",
+                "Okay. I will be here if you come back."
+            };
+            const char* reply =
+                kind == 1
+                    ? PRESENT_REPLIES[esp_random() %
+                                      (sizeof(PRESENT_REPLIES) /
+                                       sizeof(PRESENT_REPLIES[0]))]
+                    : ABSENT_REPLIES[esp_random() %
+                                     (sizeof(ABSENT_REPLIES) /
+                                      sizeof(ABSENT_REPLIES[0]))];
+            chatAppendLocal(msg, reply);
+            finishCheckInOutcome(1);
+            Serial.printf("[check-in] local reply: %s\n", reply);
+            leaveChatWithReply(reply);
+            return;
+        }
+        checkInCtx = chatCheckInQuestion;
+    }
+
     if (settings.pauseGroq) {
         chatStatus = "Groq is paused";
         redrawChat();
@@ -740,15 +923,23 @@ static void sendChat() {
     chatWaiting = true;
     chatStatus = "";
     redrawChat();
-    ChatReply r = chatSend(settings, mem, msg);
+    ChatReply r = chatSend(settings, mem, msg, checkInCtx);
     reconcileServerQuota(r.quotaLimit, r.quotaRemaining);
     chatWaiting = false;
     if (r.ok) {
+        if (checkInCtx.length() > 0) {
+            finishCheckInOutcome(1);
+            Serial.printf("[chat] %s\n", r.reply.c_str());
+            leaveChatWithReply(r.reply);
+            return;
+        }
         chatInput = "";
         chatReply = r.reply;
         chatStatus = "";
         chatShift = false;
         chatSym = false;
+        chatFromCheckIn = false;
+        chatCheckInQuestion = "";
     } else {
         chatStatus = r.error.length() ? r.error : String("Chat failed");
     }
@@ -787,6 +978,114 @@ static void handleChatKey(const String& key) {
         if (chatInput.length() < CHAT_MAX_INPUT) chatInput += key;
         redrawChat();
     }
+}
+
+// ---- check-in prompt / simulated presence --------------------------------
+static void scheduleNextPresenceCheck(uint32_t nowMs) {
+    uint32_t span = PRESENCE_MAX_INTERVAL_MS - PRESENCE_MIN_INTERVAL_MS + 1UL;
+    uint32_t wait = PRESENCE_MIN_INTERVAL_MS + (esp_random() % span);
+    nextPresenceCheckAt = nowMs + wait;
+    Serial.printf("[presence] next timed check-in in %lu min\n",
+                  (unsigned long)(wait / 60000UL));
+}
+
+static void recordPresenceResult(uint8_t kind) {
+    presenceLastValid = true;
+    presenceLastResult = kind == 1 ? "answered"
+                                    : (kind == 2 ? "ignored" : "no answer");
+    time_t ep = time(nullptr);
+    presenceLastEpoch = ep > 1700000000 ? (uint32_t)ep : 0;
+    Serial.printf("[presence] check-in result: %s\n",
+                  presenceLastResult.c_str());
+}
+
+static void finishCheckInOutcome(uint8_t kind) {
+    if (kind == 1) {
+        checkInIgnoreStreak = 0;
+    } else if (checkInIgnoreStreak < 255) {
+        checkInIgnoreStreak++;
+    }
+    recordPresenceResult(kind);
+    if (currentMode == MODE_PRESENCE && !presenceCsiRunning())
+        scheduleNextPresenceCheck(millis());
+}
+
+static void openCheckIn(uint32_t nowMs) {
+    if (checkInOpen || asleep) return;
+    transientReplyActive = false;
+    if (currentMode == MODE_PRESENCE) nextPresenceCheckAt = 0;
+    checkInQuestion = CHECKIN_BANK[checkInIndex % CHECKIN_COUNT];
+    checkInIndex++;
+    lastCheckInAt = nowMs;
+    checkInOpen = true;
+    checkInUntil = nowMs + CHECKIN_TIMEOUT_MS;
+    displayStop();
+    stopSaver();
+    displayShowCheckIn(checkInQuestion);
+    setBacklight(255);
+    Serial.printf("[check-in] prompt: %s\n", checkInQuestion.c_str());
+}
+
+static void closeCheckIn(bool ignored) {
+    if (!checkInOpen) return;
+    checkInOpen = false;
+    checkInUntil = 0;
+    finishCheckInOutcome(ignored ? 2 : 3);
+    if (ignored) {
+        Serial.printf("[check-in] ignored (%u)\n", checkInIgnoreStreak);
+    } else {
+        Serial.println("[check-in] timed out");
+    }
+    displayStop();
+    renderMain();
+}
+
+static void answerCheckIn() {
+    if (!checkInOpen) return;
+    checkInOpen = false;
+    checkInUntil = 0;
+    String q = checkInQuestion;
+    Serial.println("[check-in] answer -> chat");
+    openChatFromCheckIn(q);
+}
+
+static void requestPresence(uint32_t nowMs, bool simulated) {
+    if (asleep) {
+        if (!simulated) {
+            Serial.println("[presence] asleep; ignored");
+            return;
+        }
+        wakeOverrideUntil = nowMs + 90000UL;
+        Serial.println("[presence] simulated trigger queued (temporary wake)");
+        presencePending = true;
+        presenceSimulated = true;
+        return;
+    }
+    if (checkInOpen) {
+        Serial.println("[presence] check-in already open");
+        return;
+    }
+    if (presencePending) {
+        Serial.println("[presence] trigger already pending");
+        return;
+    }
+    if (!simulated) {
+        uint32_t cooldown =
+            CHECKIN_COOLDOWN_MS +
+            (uint32_t)(checkInIgnoreStreak < 4 ? checkInIgnoreStreak : 4) *
+                5UL * 60UL * 1000UL;
+        if (lastCheckInAt && (nowMs - lastCheckInAt) < cooldown) {
+            Serial.printf("[presence] cooldown %lus remaining\n",
+                          (unsigned long)((cooldown -
+                                           (nowMs - lastCheckInAt)) /
+                                          1000UL));
+            return;
+        }
+    }
+    presencePending = true;
+    presenceSimulated = simulated;
+    Serial.printf("[presence] %s trigger queued\n",
+                  simulated ? "simulated" : "sensor");
 }
 
 static void applyPortalResult() {
@@ -888,6 +1187,36 @@ static bool handleUiTap(int x, int y) {
         return true;
     }
 
+    if (checkInOpen) {
+        if (y >= 0 && y < HEADER_H) {
+            if (x >= 0 && x < HDR_BACK_W) {
+                closeCheckIn(true);
+            } else if (x >= HDR_SET_X) {
+                checkInOpen = false;
+                checkInUntil = 0;
+                finishCheckInOutcome(2);
+                displayStop();
+                settingsOpen = true;
+                settingsPage = 0;
+                renderMain();
+            }
+            return true;
+        }
+        if (y >= CHECKIN_BTN_Y && y < CHECKIN_BTN_Y + CHECKIN_BTN_H) {
+            if (x >= CHECKIN_ANSWER_X &&
+                x < CHECKIN_ANSWER_X + CHECKIN_ANSWER_W) {
+                answerCheckIn();
+                return true;
+            }
+            if (x >= CHECKIN_IGNORE_X &&
+                x < CHECKIN_IGNORE_X + CHECKIN_IGNORE_W) {
+                closeCheckIn(true);
+                return true;
+            }
+        }
+        return true;
+    }
+
     if (questionOpen) {
         if (y >= 0 && y < HEADER_H) {
             if (x >= 0 && x < HDR_BACK_W) {
@@ -926,8 +1255,12 @@ static bool handleUiTap(int x, int y) {
             } else if (x >= 126 && x < 148) {
                 closeChat();
             } else if (x >= HDR_SET_X) {
+                bool abandonedCheckIn = chatFromCheckIn;
                 chatOpen = false;
                 chatWaiting = false;
+                chatFromCheckIn = false;
+                chatCheckInQuestion = "";
+                if (abandonedCheckIn) finishCheckInOutcome(2);
                 displayStop();
                 settingsOpen = true;
                 settingsPage = 0;
@@ -1316,9 +1649,22 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
         qline += chatCtx;
     }
 
+    // Pause CSI while HTTPS is in flight: the CYD has one radio and this
+    // keeps Groq requests on a clean connection; resume afterwards in Mode 7.
+    bool csiWas = presenceCsiRunning();
+    if (csiWas) presenceCsiStop();
     BrainReply r = think(settings, mem, category, t, tValid, uptime,
                          firstThoughtThisBoot, rssi, ESP.getFreeHeap(),
                          WiFi.status() == WL_CONNECTED, weatherLine, qline);
+    if (csiWas && currentMode == MODE_PRESENCE && !asleep &&
+        WiFi.status() == WL_CONNECTED) {
+        if (r.ok) {
+            presenceCsiSetVerbose(false);
+            presenceCsiStart();
+        } else {
+            nextCsiStartTryAt = nowMs + 60000UL;
+        }
+    }
     reconcileServerQuota(r.quotaLimit, r.quotaRemaining);
 
     if (r.ok) {
@@ -1328,9 +1674,10 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
         haveThought = true;
         playbackIndex = 0;
         historyAdd(r.thought, r.mood, t > 0 ? (uint32_t)t : 0);
+        transientReplyActive = false;
         if (!settingsOpen && !historyOpen && !questionOpen && !chatOpen &&
             !announceActive) {
-            displayStartTyping(r.thought, r.mood, nowMs, currentMode);
+            displayStartTyping(r.thought, r.mood, nowMs, displayViewMode());
             displayNewThoughtHint(r.mood);
         }
         displayMoodLed(r.mood);
@@ -1370,6 +1717,9 @@ static void maybeFetchWeather(uint32_t nowMs) {
     else if (forecastValid && nowMs - forecastFetchedAt > WEATHER_REFRESH_MS) forecastDue = true;
     else if (!forecastValid && nowMs - forecastLastAttempt > WEATHER_RETRY_MS) forecastDue = true;
     if (!alertsDue && !forecastDue) return;
+
+    bool csiWas = presenceCsiRunning();
+    if (csiWas) presenceCsiStop();
 
     if (alertsDue) {
         weatherAttempted = true;
@@ -1412,6 +1762,11 @@ static void maybeFetchWeather(uint32_t nowMs) {
     rebuildWeatherPrompt();
     refreshWeatherPanel();
     refreshHeader();
+    if (csiWas && currentMode == MODE_PRESENCE && !asleep &&
+        WiFi.status() == WL_CONNECTED) {
+        presenceCsiSetVerbose(false);
+        presenceCsiStart();
+    }
 }
 
 static void printStatus(uint32_t nowMs) {
@@ -1454,6 +1809,8 @@ static void printStatus(uint32_t nowMs) {
     Serial.printf("Mood: %s  pending touches: %u  last thoughts: %u  history: %d\n",
                   mem.mood[0] ? mem.mood : "(none)", mem.pendingTouches,
                   mem.lastCount, historyCount());
+    Serial.printf("CSI diagnostic: %s\n",
+                  presenceCsiRunning() ? "running" : "off");
     Serial.printf("Heap: %u  uptime: %lus  next thought in: %lds\n",
                   ESP.getFreeHeap(), (unsigned long)((nowMs - bootMs) / 1000UL),
                   (long)((int32_t)(nextThoughtAt - nowMs) / 1000));
@@ -1485,7 +1842,7 @@ static void handleSerialLine(String line) {
     String cmd = line;
     cmd.toLowerCase();
     if (cmd == "help") {
-        Serial.println("commands: status, prompt, think, mode, invert, rgb, demo, portal, resetmem, clearhist, reboot");
+        Serial.println("commands: status, prompt, think, mode, invert, rgb, demo, portal, presence, csitest, csistat, csical, csistop, resetmem, clearhist, reboot");
     } else if (cmd == "status") {
         printStatus(millis());
     } else if (cmd == "prompt") {
@@ -1515,12 +1872,29 @@ static void handleSerialLine(String line) {
         if (settingsOpen) renderMain();
         else refreshHeader();
         Serial.printf("[cmd] demo mode: %s\n", settings.demoMode ? "on" : "off");
+    } else if (cmd == "presence") {
+        requestPresence(millis(), true);
+    } else if (cmd == "csitest") {
+        presenceCsiCommand("start");
+    } else if (cmd == "csistop") {
+        presenceCsiCommand("stop");
+    } else if (cmd == "csistat") {
+        presenceCsiCommand("stat");
+    } else if (cmd == "csical") {
+        presenceCsiCommand("cal");
+    } else if (cmd == "csihelp") {
+        presenceCsiCommand("help");
     } else if (cmd == "portal") {
+        presenceCsiStop();
         displayStop();
         editorOpen = false;
         historyOpen = false;
         questionOpen = false;
         chatOpen = false;
+        checkInOpen = false;
+        presencePending = false;
+        nextPresenceCheckAt = 0;
+        chatFromCheckIn = false;
         bool res = portalRun(settings);
         applyPortalResult();
         asleep = false;
@@ -1658,6 +2032,7 @@ void loop() {
     }
     if (ev.longHold) {
         Serial.println("[touch] long hold: opening setup portal");
+        presenceCsiStop();
         displayShowMessage("CONFIG", "opening setup...",
                            displayMoodColor("curious"));
         delay(300);
@@ -1666,6 +2041,10 @@ void loop() {
         historyOpen = false;
         questionOpen = false;
         chatOpen = false;
+        checkInOpen = false;
+        presencePending = false;
+        nextPresenceCheckAt = 0;
+        chatFromCheckIn = false;
         portalRun(settings);
         applyPortalResult();
         settingsOpen = false;
@@ -1675,6 +2054,8 @@ void loop() {
     }
 
     pollSerial();
+    presenceCsiTick();
+    displaySetPresenceSignal(presenceCsiRunning());
 
     // ---- clock --------------------------------------------------------------
     time_t ep = time(nullptr);
@@ -1755,7 +2136,13 @@ void loop() {
         bool overlay = settingsOpen || editorOpen || historyOpen;
         if (!asleep) {
             asleep = true;
+            presenceCsiStop();
             announceActive = false;
+            checkInOpen = false;
+            presencePending = false;
+            nextPresenceCheckAt = 0;
+            transientReplyActive = false;
+            chatFromCheckIn = false;
             displaySetPlayback(false);
             playbackIndex = 0;
             displayStop();
@@ -1885,7 +2272,8 @@ void loop() {
             lastThoughtMood = mood;
             haveThought = true;
             int cannedMode = (currentMode == MODE_SCREEN ||
-                              currentMode == MODE_SCENE)
+                              currentMode == MODE_SCENE ||
+                              currentMode == MODE_PRESENCE)
                                  ? MODE_CALM
                                  : currentMode;
             displayStartTyping(text, mood, nowMs, cannedMode);
@@ -1906,16 +2294,33 @@ void loop() {
         sleepVisualActive = false;
         sleepReinitNeeded = true;
         activeSleepStyle = 255;
+        checkInOpen = false;
+        chatFromCheckIn = false;
         displaySetPlayback(settings.playback);
         playbackIndex = 0;
         displayStop();
         haveThought = false;
         displayLedOff();
         setBacklight(220);
+        nextCsiStartTryAt = 0;
         if (!historyOpen) renderMain();
         nextThoughtAt = nowMs + 5000UL;
         lastThoughtShownAt = nowMs;
         Serial.println("[sleep] waking up");
+    }
+
+    // ---- Mode 7 presence engine: CSI primary, timed fallback if unavailable --
+    if (currentMode == MODE_PRESENCE && !asleep) {
+        if (!presenceCsiRunning() && WiFi.status() == WL_CONNECTED &&
+            (int32_t)(nowMs - nextCsiStartTryAt) >= 0) {
+            presenceCsiSetVerbose(false);
+            presenceCsiStart();
+            if (!presenceCsiRunning()) nextCsiStartTryAt = nowMs + 60000UL;
+        }
+        if (presenceCsiRunning() && presenceCsiTakeEvent()) {
+            Serial.println("[presence] CSI motion/presence detected");
+            requestPresence(nowMs, false);
+        }
     }
 
     // ---- question of the day: create at first awake loop of a new local day --
@@ -1930,8 +2335,8 @@ void loop() {
     maybeFetchWeather(nowMs);
 
     // ---- one-time alert notice / hourly clock chime -------------------------
-    bool overlayNow =
-        settingsOpen || editorOpen || historyOpen || questionOpen || chatOpen;
+    bool overlayNow = settingsOpen || editorOpen || historyOpen ||
+                      questionOpen || chatOpen || checkInOpen;
     if (!overlayNow) {
         maybeAnnounceAlert(nowMs);
         if (!announceActive && newHour && settings.clockChime) {
@@ -1951,9 +2356,10 @@ void loop() {
         }
     }
     // ---- pending question popup (auto-shows once per day; "/" icon reopens) --
-    if (!questionOpen && !q.shown && q.q[0] != '\0' && q.answer < 0 &&
-        curLocalDay != 0 && q.dayKey == curLocalDay && !settingsOpen &&
-        !editorOpen && !historyOpen && !chatOpen) {
+    if (!questionOpen && !checkInOpen && !presencePending && !q.shown &&
+        q.q[0] != '\0' && q.answer < 0 && curLocalDay != 0 &&
+        q.dayKey == curLocalDay && !settingsOpen && !editorOpen &&
+        !historyOpen && !chatOpen) {
         openQuestionScreen(nowMs);
         delay(8);
         return;
@@ -1967,7 +2373,49 @@ void loop() {
             return;
         }
     }
+    if (checkInOpen) {
+        if (nowMs >= checkInUntil) {
+            closeCheckIn(false);
+        } else {
+            setBacklight(255);
+            delay(8);
+            return;
+        }
+    }
     if (chatOpen) {
+        setBacklight(255);
+        delay(8);
+        return;
+    }
+    if (transientReplyActive &&
+        (int32_t)(nowMs - transientReplyUntil) >= 0) {
+        transientReplyActive = false;
+        if (!settingsOpen && !editorOpen && !historyOpen && !questionOpen &&
+            !chatOpen && !checkInOpen && !asleep) {
+            renderMain();
+        }
+    }
+    if (currentMode == MODE_PRESENCE && !asleep && !presenceCsiRunning()) {
+        if (nextPresenceCheckAt == 0 && !presencePending && !checkInOpen) {
+            scheduleNextPresenceCheck(nowMs);
+        }
+        if (nextPresenceCheckAt != 0 && nowMs >= nextPresenceCheckAt &&
+            !checkInOpen && !presencePending && !settingsOpen &&
+            !editorOpen && !historyOpen && !questionOpen && !chatOpen &&
+            !announceActive) {
+            nextPresenceCheckAt = 0;
+            presencePending = true;
+            presenceSimulated = false;
+            Serial.println("[presence] timed check-in due");
+        }
+    } else if (currentMode == MODE_PRESENCE && presenceCsiRunning()) {
+        nextPresenceCheckAt = 0;
+    }
+    if (presencePending && !settingsOpen && !editorOpen && !historyOpen &&
+        !questionOpen && !chatOpen && !announceActive && !asleep &&
+        !displayTypingActive()) {
+        presencePending = false;
+        openCheckIn(nowMs);
         setBacklight(255);
         delay(8);
         return;
@@ -1976,7 +2424,8 @@ void loop() {
 
     // ---- Mode 5 screensaver (auto-advance every 2-20 minutes) ---------------
     if (currentMode == MODE_SCREEN && !settingsOpen && !editorOpen &&
-        !historyOpen && !questionOpen && !chatOpen) {
+        !historyOpen && !questionOpen && !chatOpen && !checkInOpen &&
+        !presencePending) {
         if (nowMs >= saverNextAdvanceAt) {
             int s = pickSaver(false, lastMode5Saver);
             lastMode5Saver = s;
@@ -1991,8 +2440,9 @@ void loop() {
 
     // ---- playback: incoming message, then previous memories newest -> oldest
     if (settings.playback && haveThought && !settingsOpen && !editorOpen &&
-        !historyOpen && !questionOpen && !chatOpen && !announceActive &&
-        !asleep) {
+        !historyOpen && !questionOpen && !chatOpen && !checkInOpen &&
+        !presencePending && !announceActive && !asleep &&
+        !transientReplyActive) {
         if (displayTakePlaybackDue()) {
             int nextIdx = playbackIndex + 1;
             if (nextIdx < historyCount()) {
@@ -2002,7 +2452,7 @@ void loop() {
                     lastThoughtText = e->text;
                     lastThoughtMood = e->mood;
                     displayStartTyping(lastThoughtText, lastThoughtMood, nowMs,
-                                       currentMode);
+                                       displayViewMode());
                     displayMoodLed(lastThoughtMood);
                     lastThoughtShownAt = nowMs;
                     Serial.printf("[playback] %d/%d (%s)\n", nextIdx,
@@ -2015,12 +2465,14 @@ void loop() {
     }
 
     uint8_t desired;
-    if (settingsOpen || editorOpen || historyOpen || displayTypingActive()) {
+    if (settingsOpen || editorOpen || historyOpen || checkInOpen ||
+        chatOpen || displayTypingActive()) {
         desired = 255;
     } else if (currentMode == MODE_SCREEN) {
         desired = 220;
-    } else if (currentMode == MODE_SCENE) {
-        desired = 255;  // always keep the room scene readable
+    } else if (currentMode == MODE_SCENE ||
+               currentMode == MODE_PRESENCE) {
+        desired = 255;  // keep the room scene readable
     } else if (currentMode >= MODE_ROBOT && currentMode <= MODE_WEATHER) {
         desired = 255;  // replay typing modes stay readable
     } else if (nowMs - lastThoughtShownAt < 20000UL) {
@@ -2033,7 +2485,8 @@ void loop() {
     // ---- think --------------------------------------------------------------
     if ((nowMs >= nextThoughtAt || forceThink) && !displayTypingActive() &&
         !settingsOpen && !editorOpen && !historyOpen && !questionOpen &&
-        !chatOpen && !announceActive && (!settings.pauseGroq || forceThink)) {
+        !chatOpen && !checkInOpen && !presencePending && !announceActive &&
+        (!settings.pauseGroq || forceThink)) {
         bool forced = forceThink;
         forceThink = false;
         doThought(nowMs, timeValid, cachedEpoch, forced);

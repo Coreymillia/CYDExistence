@@ -188,6 +188,8 @@ bool displayTakePlaybackDue() {
     return true;
 }
 
+void displaySetPresenceSignal(bool on) { sceneSetPresenceSignal(on); }
+
 // Subtle new-live-thought pulse in the empty gap of the header.
 static bool newHintActive = false;
 static bool newHintDrawn = false;
@@ -714,7 +716,8 @@ void displayDrawHeader(int mode, bool settingsActive, int settingsPage,
     if (demoMode) {
         snprintf(counter, sizeof(counter), "DEMO");
     } else {
-        snprintf(counter, sizeof(counter), "%u", used);
+        snprintf(counter, sizeof(counter), "%u/%u", used,
+                 (unsigned)GROQ_DAILY_LIMIT);
     }
     uint16_t cc = HDR_ICON;
     if (!demoMode && budget > 0) {
@@ -726,7 +729,7 @@ void displayDrawHeader(int mode, bool settingsActive, int settingsPage,
     int cw = (int)strlen(counter) * 6;
     gfx->setTextSize(1);
     gfx->setTextColor(cc);
-    gfx->setCursor(HDR_SET_X - 8 - cw, 10);
+    gfx->setCursor(HDR_SET_X + 2 - cw, 10);
     gfx->print(counter);
 
     drawGear(HDR_SET_X + 24, midY, settingsActive ? HDR_ACTIVE : HDR_ICON);
@@ -2354,6 +2357,71 @@ static void drawQuestionOption(int y, const char* letter, const String& opt) {
     int ty = y + (Q_BTN_H - 8 * ts) / 2;
     gfx->setCursor(Q_BTN_X + 10, ty);
     gfx->print(label);
+    gfx->setTextSize(2);
+}
+
+void displayShowCheckIn(const String& question) {
+    displayStop();
+    gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
+
+    const uint16_t paper = RGB565(246, 238, 214);
+    const uint16_t ink = RGB565(24, 26, 40);
+    const uint16_t dim = RGB565(116, 102, 82);
+    const uint16_t accent = RGB565(80, 220, 220);
+    const uint16_t press = RGB565(232, 224, 200);
+    const uint16_t shadow = RGB565(10, 10, 18);
+
+    gfx->fillRoundRect(CHECKIN_CARD_X + 3, CHECKIN_CARD_Y + 3,
+                       CHECKIN_CARD_W, CHECKIN_CARD_H, 10, shadow);
+    gfx->fillRoundRect(CHECKIN_CARD_X, CHECKIN_CARD_Y, CHECKIN_CARD_W,
+                       CHECKIN_CARD_H, 10, paper);
+    gfx->drawRoundRect(CHECKIN_CARD_X, CHECKIN_CARD_Y, CHECKIN_CARD_W,
+                       CHECKIN_CARD_H, 10, ink);
+    gfx->drawRoundRect(CHECKIN_CARD_X + 2, CHECKIN_CARD_Y + 2,
+                       CHECKIN_CARD_W - 4, CHECKIN_CARD_H - 4, 8,
+                       RGB565(216, 206, 180));
+
+    gfx->setTextSize(1);
+    gfx->setTextColor(dim);
+    int lw = 8 * 6;
+    gfx->setCursor((SCREEN_W - lw) / 2, CHECKIN_CARD_Y + 12);
+    gfx->print("CHECK-IN");
+    gfx->fillRect((SCREEN_W - 36) / 2, CHECKIN_CARD_Y + 25, 36, 2,
+                  accent);
+
+    drawNoticeWrapped(question, CHECKIN_Q_Y, 2, 21, 3, 22, ink);
+
+    gfx->setTextSize(1);
+    gfx->setTextColor(dim);
+    const char* hint = "Tap ANSWER to talk, or IGNORE.";
+    int hw = (int)strlen(hint) * 6;
+    gfx->setCursor((SCREEN_W - hw) / 2, CHECKIN_HINT_Y);
+    gfx->print(hint);
+
+    // ANSWER button (accent-filled)
+    gfx->fillRoundRect(CHECKIN_ANSWER_X, CHECKIN_BTN_Y, CHECKIN_ANSWER_W,
+                       CHECKIN_BTN_H, 7, ink);
+    gfx->drawRoundRect(CHECKIN_ANSWER_X, CHECKIN_BTN_Y, CHECKIN_ANSWER_W,
+                       CHECKIN_BTN_H, 7, accent);
+    gfx->setTextSize(2);
+    gfx->setTextColor(0xFFFF);
+    const char* ans = "ANSWER";
+    int aw = (int)strlen(ans) * 12;
+    gfx->setCursor(CHECKIN_ANSWER_X + (CHECKIN_ANSWER_W - aw) / 2,
+                   CHECKIN_BTN_Y + (CHECKIN_BTN_H - 16) / 2);
+    gfx->print(ans);
+
+    // IGNORE button (paper)
+    gfx->fillRoundRect(CHECKIN_IGNORE_X, CHECKIN_BTN_Y, CHECKIN_IGNORE_W,
+                       CHECKIN_BTN_H, 7, press);
+    gfx->drawRoundRect(CHECKIN_IGNORE_X, CHECKIN_BTN_Y, CHECKIN_IGNORE_W,
+                       CHECKIN_BTN_H, 7, ink);
+    gfx->setTextColor(ink);
+    const char* ign = "IGNORE";
+    int iw = (int)strlen(ign) * 12;
+    gfx->setCursor(CHECKIN_IGNORE_X + (CHECKIN_IGNORE_W - iw) / 2,
+                   CHECKIN_BTN_Y + (CHECKIN_BTN_H - 16) / 2);
+    gfx->print(ign);
     gfx->setTextSize(2);
 }
 

@@ -59,6 +59,7 @@ void displayShowNotice(const String& headline, const String& body,
                        const String& sub3, uint16_t accent, bool alerting);
 void displayShowQuestion(const String& question, const String& optA,
                          const String& optB);
+void displayShowCheckIn(const String& question);
 void displayDrawChat(const String& input, const String& reply,
                      const String& status, bool waiting, bool shift, bool sym);
 String displayChatKeyAt(int x, int y, bool shift, bool sym);
@@ -77,6 +78,8 @@ bool displayTakePlaybackDue();
 
 // Brief subtle header dot marking a newly arrived live thought.
 void displayNewThoughtHint(const String& mood);
+// Show Mote's antenna radio-wave animation while CSI sensing is running.
+void displaySetPresenceSignal(bool on);
 
 bool displayTypingActive();
 bool displayCursorBlinking();

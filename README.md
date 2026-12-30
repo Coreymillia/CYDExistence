@@ -43,7 +43,7 @@ Or join the AP from a phone and open `http://192.168.4.1`:
      **rescan** link reloads the scan. Password field below.
    - **Groq API key**
    - **Wake time** / **Sleep time** (ON/OFF window; default `08:00` / `23:00`)
-   - **Thoughts per day** (default `75`, hard max `75`)
+   - **Thoughts per day** (default `100`, configurable 1–100)
    - **Latitude / Longitude** — US coordinates enable free **NWS active
      weather alerts** in the character's context; leave blank to disable
    - **Timezone** — dropdown of common zones (plus custom if an old value
@@ -89,10 +89,11 @@ The top bar is always present during normal operation:
   tap to open it.
 - **Chat bubble** opens the chat screen with the on-screen QWERTY keyboard
   (hidden while sleeping).
-- Centre shows a compact **M1**…**M5** mode tag, or **S1/6**…**S6/6** in
+- Centre shows a compact **M1**…**M7** mode tag, or **S1/6**…**S6/6** in
   settings.
-- **Request counter** right of centre shows just the number of requests used
-  today (turns amber at 80%, red cap at 100%); demo mode shows `DEMO`.
+- **Request counter** right of centre shows requests used over the free-tier
+  daily maximum (`19/100`; turns amber at 80% of the local budget and red at
+  the local safety cap); demo mode shows `DEMO`.
 - **Red exclamation mark** appears when NWS has an active weather alert;
   tap it to jump straight to Mode 4.
 - **Sleep icon** — a small crescent moon appears while in the sleep window.
@@ -193,6 +194,9 @@ SEND):
   staying in character (curious / dry / observant, plain ASCII, 1–2 short
   sentences, under 35 words) while seeing your recent private thoughts and
   mood for flavor.
+- History is stored compactly in NVS (one key per entry, with automatic
+  migration/recovery from the older multi-key format; corrupt slots are
+  skipped rather than hiding all older entries).
 - The last 4 exchanges (8 messages) persist in NVS; reopening chat shows the
   last reply. The most recent exchange is also added to private-thought
   prompts so it remembers conversations.
@@ -202,6 +206,38 @@ SEND):
 - Back arrow or tapping the chat bubble closes chat; gear closes chat and
   opens Settings. Chat pauses scheduled thoughts, chimes, alerts, savers, and
   the sleep window closes chat.
+
+### Presence check-in (prototype)
+A lightweight open-ended interaction layer triggered by CSI presence events
+while Mode 7 is showing, by the serial command `presence` (simulated), or by a
+timed fallback while Mode 7 is active if CSI is unavailable. It never uses the
+Groq quota unless the user types a non-acknowledgment reply.
+
+- A non-blocking check-in card appears in the content area with a rotating
+  open-ended question ("Is anyone there?", "Hello? I thought I heard
+  something.", etc.), an **ANSWER** button, an **IGNORE** button, and a
+  45-second auto-dismiss timeout. Ignoring/back/timeout never opens chat, never
+  queries Groq, and increments an ignore streak that lengthens the cooldown for
+  real sensor triggers. `presence` simulated wake works even during the sleep
+  window (temporary 90 s wake override).
+- **ANSWER** opens the existing chat keyboard with the question shown as the
+  chat status. Simple acknowledgments ("yes", "I'm here", "hello", "still
+  here", "someone is here", etc.) get an immediate **local** warm reply with
+  no WiFi/Groq/quota use and are persisted in chat history. Simple negative
+  replies ("no", "nobody", "not here") get a local gentle reply too.
+  Any other message goes through the normal Groq chat with the check-in
+  question included as extra prompt context. As soon as a check-in reply is
+  produced (local or Groq), the chat closes automatically and the reply is
+  shown in the current animated mode (Mote's bubble in Modes 6/7) for a short
+  read, then the screen returns to its normal thought/playback. Failed sends
+  stay in chat so the error can be seen/retried.
+- Local and Groq check-in exchanges both land in the persistent chat history,
+  so the existing chat context injection carries the acknowledgment into later
+  chat and private-thought context without ever addressing the user directly
+  in a private thought.
+- Real presence triggers will use a 20-minute minimum cooldown (+5 min per
+  consecutive ignore up to 20 min) and are ignored while asleep. The simulated
+  `presence` command bypasses cooldown for testing.
 
 ### Mode 5 — Window over savers
 A centered text window framed by the moving saver. Content area is 320×212
@@ -270,6 +306,30 @@ thought in static paged form, then begins replaying after the pause. Mote's
 mouth animates by repainting only the small visor mouth patch, while body
 redraws happen only for breathing/blink changes, keeping the scene smooth.
 
+### Mode 7 — Presence (live scene + CSI check-ins)
+Mode 7 is the same living Window scene as Mode 6 — Mote on the desk, window,
+speech bubble, thoughts typing/replaying/playback — with presence monitoring
+running in the background. There is no radar/status screen; the character
+stays alive and chats normally, and only interrupts when it senses someone.
+
+- On entering Mode 7 while awake and connected to WiFi, it automatically
+  starts the WiFi-CSI presence probe (`presence_csi`) on the existing station
+  link. Moving into the router↔CYD radio path raises a presence event, which
+  queues the CHECK-IN card (ANSWER / IGNORE / 45 s timeout), subject to the
+  normal check-in cooldown/ignore backoff. While CSI is running, Mote shows
+  small animated radio waves from his antenna; they disappear when the probe
+  stops. The probe stops when leaving Mode 7 or entering sleep; Mode 7 still
+  displays new thoughts and playback like Mode 6 (only the header shows M7
+  instead of M6).
+- If CSI cannot run (WiFi disconnected, CSI init failure, etc.), Mode 7 falls
+  back to random timed checks every **20–45 minutes** while awake. If CSI is
+  running, timed checks are off so it only reacts to actual presence events.
+- Check-in outcomes still go to chat/local acknowledgment as described above;
+  closing check-in chat without sending counts as ignored. Serial `presence`
+  still triggers an immediate check-in in any mode for testing.
+- CSI runs quietly (no per-second serial spam) in Mode 7; `csitest` can turn
+  on verbose once-per-second diagnostics at any time.
+
 ### Sleep screensavers
 The sleep window can use:
 - **VISUAL** — calm subset (**DEEP STARS, GALAXY, SONAR, SPOTLIGHT, GEARS**)
@@ -311,7 +371,7 @@ Six pages, with a split **BACK | NEXT** bar at the bottom:
 **Page 3 / 6**
 1. **LATITUDE** — opens a numeric keypad editor
 2. **LONGITUDE** — opens a numeric keypad editor
-3. **REQUESTS/DAY** — `<` / `>` adjust by 5 (1–75)
+3. **REQUESTS/DAY** — `<` / `>` adjust by 5 (1–100)
 4. **REFRESH WEATHER** — forces an NWS alert + forecast refetch
 
 **Page 4 / 6**
@@ -360,8 +420,9 @@ faint "something touched the glass" sense; header/settings taps are UI only.
 ## Rate limit / quota math
 
 Groq's free tier is **100 requests/day shared per key** across free models,
-and the daily allowance resets at **00:00 UTC**. Our local cap is **75/day**
-(25 spare), persisted in NVS. The persisted quota day key is the **UTC day
+and the daily allowance resets at **00:00 UTC**. The device can be configured
+up to the full **100/day** allowance (default 100; older saved 75 budgets
+migrate once to 100), persisted in NVS. The persisted quota day key is the **UTC day
 number** (`epoch / 86400`), *not* local midnight — so changing timezone or the
 local wake/sleep window can never accidentally reset or shift the quota.
 
@@ -390,7 +451,7 @@ inside the 200K TPD free limit. The schedule spaces requests far beyond
 10 RPM.
 
 Failures: network/other failures back off 5 min; HTTP 429 backs off 30 min;
-401/403 backs off 1 hour. Attempts still count toward the local 75 cap.
+401/403 backs off 1 hour. Attempts still count toward the configured daily cap.
 
 **Quota persistence hardening:** `dayKey` and `dayCount` are also stored in
 their own tiny NVS namespace (`quota`, keys `d`/`c`) on every request, separate
@@ -490,9 +551,42 @@ best-effort and still shown.
 | `rgb` | toggle red/blue colour-order swap and save |
 | `demo` | toggle offline mock mode and save |
 | `portal` | open the setup portal immediately |
+| `presence` | simulate a presence event and queue a check-in prompt |
+| `csitest` | start WiFi-CSI diagnostic on the current router connection |
+| `csistat` | print current CSI/motion-model counters now |
+| `csical` | treat the current room as quiet and learn for 10 s |
+| `csistop` | stop CSI diagnostic and restore WiFi settings |
 | `resetmem` | clear the persistent character memory |
 | `clearhist` | clear the saved message history |
 | `reboot` | restart |
+
+## WiFi CSI presence sensing
+`src/presence_csi.cpp` is a compact adaptation of SquachWatch-CYD's HUMAN
+SENSING engine (which credits ESP32Marauder's CSI work). Mode 7 starts it
+automatically while awake on WiFi; it is also runnable manually with `csitest`
+for bench diagnostics.
+
+- Uses the existing WiFi station connection; does not disconnect, scan, or
+  enter promiscuous mode. It pings the router gateway with paired raw lwIP
+  ICMP echo requests (~50 pings/s), captures CSI from the router's replies,
+  filters by the AP's BSSID, locks onto one frame shape/length, and feeds the
+  50-tone `RoomSense` model. State `MOVING`/`HERE` (or a 15 s hold after motion)
+  raises a presence event that feeds the check-in prompt.
+- Leaves the existing WiFi bandwidth and modem-sleep settings untouched so
+  CSI cannot disturb the active connection. While CSI is running in Mode 7,
+  timed fallback check-ins are suspended. The probe is briefly paused around
+  Groq/NWS HTTPS requests and restarted afterwards so HTTP traffic always has
+  the radio to itself; if a Groq request fails while CSI was running, CSI
+  backs off for a minute and falls back to timed checks meanwhile.
+- `csitest` enables verbose once-a-second serial diagnostics: `state`
+  (`STARTING`, `LOW_DATA`, `EMPTY`, `HERE`, `MOVING`), `score`, `rate`, `rssi`,
+  `motion`/floor, `still`/floor, ping replies/sent, CSI
+  seen/accepted/other/dropped, locked frame kind, and free heap. Without
+  `csitest`, Mode 7 prints only startup/errors, lock changes and presence
+  events. `csistat` snapshots now, `csical` learns the current room as quiet
+  for 10 s, and `csistop` stops it (Mode 7 will auto-restart it while active).
+- Memory: CSI queue (~4.4 KB) + RoomSense (~2.7 KB) are allocated from heap
+  only while CSI is running and freed on stop.
 
 ## Design notes (from examining the other projects)
 

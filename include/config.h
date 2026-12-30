@@ -32,14 +32,15 @@
 #define DEF_WAKE   "08:00"
 #define DEF_SLEEP  "23:00"
 #define DEF_TZ     "EST5EDT,M3.2.0,M11.1.0"
-#define DEF_BUDGET 75
-#define MAX_BUDGET 75
+#define DEF_BUDGET 100
+#define MAX_BUDGET 100
 #define DEF_BG_COLOR   0
 #define DEF_TEXT_COLOR 0
 
 // Groq free tier is 100 requests/day shared by a key, resetting at midnight
-// UTC. We cap the device at 75 and leave 25 as breathing room / other use.
+// UTC. The device can be configured up to that full 100/day allowance.
 #define GROQ_ENDPOINT "https://api.groq.com/openai/v1/chat/completions"
+#define GROQ_DAILY_LIMIT 100
 #define GROQ_MODEL    "openai/gpt-oss-20b"
 #define GROQ_MAX_COMPLETION_TOKENS 320
 #define CHAT_MAX_COMPLETION_TOKENS 240
@@ -85,6 +86,20 @@
 #define CHAT_KEY_GAP 2
 #define CHAT_ROW_GAP 3
 #define CHAT_MAX_INPUT 120
+
+// Check-in prompt card (content area, global screen coordinates)
+#define CHECKIN_CARD_X 14
+#define CHECKIN_CARD_Y 42
+#define CHECKIN_CARD_W 292
+#define CHECKIN_CARD_H 176
+#define CHECKIN_Q_Y 84
+#define CHECKIN_HINT_Y 148
+#define CHECKIN_BTN_Y 172
+#define CHECKIN_BTN_H 32
+#define CHECKIN_ANSWER_X 30
+#define CHECKIN_ANSWER_W 122
+#define CHECKIN_IGNORE_X 168
+#define CHECKIN_IGNORE_W 122
 
 // Mode 5 centered text window (global screen coordinates)
 #define WIN_X 34
@@ -154,7 +169,8 @@
 #define MODE_WEATHER 4
 #define MODE_SCREEN 5
 #define MODE_SCENE  6
-#define MODE_MAX   6
+#define MODE_PRESENCE 7
+#define MODE_MAX   7
 
 // Setup portal
 #define PORTAL_IP "192.168.4.1"

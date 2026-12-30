@@ -82,6 +82,9 @@ static uint32_t sceneFinalHoldUntil = 0;
 static uint32_t lastWindowDraw = 0;
 static uint32_t lastSkyCheck = 0;
 static uint32_t lastMugDraw = 0;
+static bool scenePresenceSignal = false;
+static bool sceneWaveDrawn = false;
+static uint32_t lastWaveDraw = 0;
 
 // ---- window sky state ------------------------------------------------------
 enum SkyPeriod : uint8_t { PERIOD_NIGHT = 0, PERIOD_DAWN, PERIOD_DAY, PERIOD_DUSK };
@@ -701,6 +704,41 @@ static void drawMote(Arduino_GFX* g, uint32_t now, bool talking, bool blink,
     drawMouth(g, now, talking, bob);
 }
 
+// ---- antenna radio-wave indicator (presence/CSI running) -------------------
+static void clearAntennaWaves() {
+    if (!sceneWaveDrawn) return;
+    tft()->fillRect(84, 122, 26, 24, S_WALL);
+    sceneWaveDrawn = false;
+}
+
+static void drawAntennaWaves(uint32_t now, int bob) {
+    if (!scenePresenceSignal) {
+        clearAntennaWaves();
+        return;
+    }
+    tft()->fillRect(84, 122, 26, 24, S_WALL);
+    int cx = MOTE_CX, cy = 139 + bob;
+    uint32_t step = (now / 130UL) % 12UL;
+    for (int k = 0; k < 3; k++) {
+        int r = 8 + (int)((step + k * 4UL) % 12UL);
+        // Partial arc up and to the right of the antenna, away from the face.
+        static float lastDeg = -999.0f;
+        static int px = 0, py = 0;
+        lastDeg = -999.0f;
+        for (int i = 0; i <= 6; i++) {
+            float deg = -38.0f + i * (36.0f / 6.0f);
+            float a = deg * 3.14159265f / 180.0f;
+            int x = cx + (int)(cosf(a) * (float)r);
+            int y = cy + (int)(sinf(a) * (float)r);
+            if (i > 0) tft()->drawLine(px, py, x, y, sceneAccent);
+            px = x;
+            py = y;
+            lastDeg = deg;
+        }
+    }
+    sceneWaveDrawn = true;
+}
+
 static void updateCharacter(uint32_t now) {
     if (now >= nextBlinkAt) {
         blinkUntil = now + 130;
@@ -717,6 +755,12 @@ static void updateCharacter(uint32_t now) {
         lastMouthFrame = mouthFrame;
         redrawBackdrop(MOTE_X0, MOTE_Y0, MOTE_W, MOTE_H);
         drawMote(tft(), now, talking, blink, bob);
+        if (scenePresenceSignal) {
+            lastWaveDraw = now;
+            drawAntennaWaves(now, bob);
+        } else {
+            clearAntennaWaves();
+        }
         return;
     }
     if (mouthFrame != lastMouthFrame) {
@@ -1035,6 +1079,10 @@ static void drawSceneBackground(uint32_t now) {
 
     drawMug(now);
     drawMote(g, now, false, false, 0);
+    if (scenePresenceSignal) {
+        lastWaveDraw = now;
+        drawAntennaWaves(now, 0);
+    }
     g->setTextSize(2);
 }
 
@@ -1086,6 +1134,8 @@ void sceneStart(const String& text, const String& mood, uint32_t now,
     lastWindowDraw = now;
     lastSkyCheck = now;
     lastMugDraw = now;
+    sceneWaveDrawn = false;
+    lastWaveDraw = now;
 
     drawSceneBackground(now);
 
@@ -1114,6 +1164,12 @@ void sceneUpdate(uint32_t now) {
         lastMugDraw = now;
         drawMug(now);
     }
+    if (scenePresenceSignal || sceneWaveDrawn) {
+        if (lastWaveDraw == 0 || now - lastWaveDraw >= 140UL) {
+            lastWaveDraw = now;
+            drawAntennaWaves(now, lastMoteBob);
+        }
+    }
 }
 
 void sceneStop() {
@@ -1140,6 +1196,13 @@ void sceneSetWeather(bool valid, const String& kind) {
         sceneCond = c;
         sceneWindowDirty = true;
     }
+}
+
+void sceneSetPresenceSignal(bool on) {
+    if (on == scenePresenceSignal) return;
+    scenePresenceSignal = on;
+    lastWaveDraw = 0;
+    if (!on && sceneActive) clearAntennaWaves();
 }
 
 void sceneSetOneShot(bool on) { sceneOneShot = on; }

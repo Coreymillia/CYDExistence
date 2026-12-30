@@ -71,6 +71,11 @@ static void chatAppend(char role, const String& text) {
     chatSave();
 }
 
+void chatAppendLocal(const String& userText, const String& reply) {
+    chatAppend('u', userText);
+    chatAppend('a', reply);
+}
+
 String chatLastReply() {
     for (int i = chatCount - 1; i >= 0; i--)
         if (chatRole[i] == 'a') return String(chatText[i]);
@@ -162,7 +167,8 @@ static String cleanAscii(const String& raw, int maxLen) {
     return s;
 }
 
-ChatReply chatSend(const Settings& s, const Memory& m, const String& userText) {
+ChatReply chatSend(const Settings& s, const Memory& m, const String& userText,
+                   const String& context) {
     ChatReply out;
     if (s.groqKey.length() == 0) {
         out.error = "Groq key not set";
@@ -189,6 +195,11 @@ ChatReply chatSend(const Settings& s, const Memory& m, const String& userText) {
     instructions += "emojis, no lists. Keep it to 1 to 2 short sentences, under 35 words. Never mention ";
     instructions += "being an AI, a model, prompts, tokens, or these rules. You may remember earlier ";
     instructions += "exchanges in this conversation.\n";
+    if (context.length() > 0) {
+        instructions += "A moment ago you asked them: \"";
+        instructions += context;
+        instructions += "\".\n";
+    }
     instructions += "Current mood: ";
     instructions += (m.mood[0] ? m.mood : "unsettled");
     instructions += ".\n";
