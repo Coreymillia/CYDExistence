@@ -49,7 +49,8 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                              bool clock24h, bool clockSeconds,
                              bool clockShowUtc, uint8_t sleepStyle,
                              bool clockChimeOn, bool pauseGroqOn,
-                             bool playbackOn, const String& contentSource);
+                             bool playbackOn, const String& contentSource,
+                             uint8_t nwsMixPerDay);
 void displayDrawEditor(const String& title, const String& value);
 const char* displayEditorKeyLabel(int idx);  // 0..15, row-major
 void displayDrawHistory(const String& text, const String& mood,

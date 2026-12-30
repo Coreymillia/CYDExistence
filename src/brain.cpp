@@ -136,8 +136,13 @@ String buildPrompt(const Settings& s, const Memory& m, const String& category,
         p += "- Do not repeat or closely echo your recent thoughts. Plain text only: no markdown, no ";
         p += "asterisks, no hashtags, no emoji, no quotation marks wrapping the thought.\n";
         p += "- Length: 30 to 55 words, two to four sentences. Do not ask for a reply.\n";
-        p += "- For a quote, use the quote and any author context naturally; do not invent facts. For a joke, ";
-        p += "retell or react to it in your own way.\n\n";
+        if (contentKind == CONTENT_NWS) {
+            p += "- For a weather forecast, react conversationally to the local conditions, "
+                 "temperature, wind and what is coming next. Do not invent details beyond the forecast.\n\n";
+        } else {
+            p += "- For a quote, use the quote and any author context naturally; do not invent facts. For a joke, ";
+            p += "retell or react to it in your own way.\n\n";
+        }
     }
 
     p += "Output exactly these three lines, with nothing before or after:\n";

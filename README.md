@@ -241,9 +241,17 @@ Settings → Page 7 → SOURCE changes what scheduled thoughts are based on:
 - **QUOTES** — fetches a random quote + author from `zenquotes.io`, optionally
   looks up a short Wikipedia summary for the author as grounded context, then
   asks Groq to weave quote + context naturally without inventing facts.
-- **MIX** — shuffled four-item deck over **CHATBOT / WIKI / JOKES / QUOTES**:
-  every kind gets a turn, no immediate repeats, and a CHATBOT turn is a normal
-  memory/thread-driven private thought with no external source.
+- **NWS** — standalone weather-chatbot source: rewrites the current NWS
+  forecast (period, conditions, temperature, wind, next period, any active
+  alert) in Mote's voice. Uses existing free forecast data; if no forecast is
+  available it falls back to a CHATBOT thought. No extra Groq cost beyond the
+  normal one request per thought.
+- **MIX** — uses the **NWS SET** count (Settings → Page 7) to spread that
+  many NWS thoughts per day evenly across the daily request budget. Example:
+  budget 100, NWS SET 2 → NWS around cycles 25 and 75. The remaining turns
+  use the shuffled four-item deck **CHATBOT / WIKI / JOKES / QUOTES** (each
+  about 1/4 of non-NWS turns). NWS SET 0 disables NWS in MIX. CHATBOT turns
+  are normal memory/thread-driven private thoughts with no external source.
 
 External fetches are free HTTPS calls (no Groq quota). The rewrite uses the
 same daily request budget and 2,000-token cap as normal thoughts; source
@@ -466,13 +474,18 @@ Seven pages, with a split **BACK | NEXT** bar at the bottom:
 1. **CLEAR CONVERSATION** — clears the persistent chat history and open
    conversation thread (generated thought history and playback are kept).
    Also available as serial `clearchat`.
-2. **SOURCE** — `<` / `>` cycles **CHATBOT / WIKI / JOKES / QUOTES / MIX**.
+2. **SOURCE** — `<` / `>` cycles **CHATBOT / WIKI / JOKES / QUOTES / MIX / NWS**.
    Applies to generated thoughts in every display mode; the incoming chat
-   window keeps working for conversation.
+   window keeps working for conversation. **NWS** uses the current cached NWS
+   forecast for the configured coordinates (the same free data Mode 4 uses).
+3. **NWS SET** — opens the numeric keypad to set how many NWS thoughts per
+   day should appear in MIX (0–100, default 2). Uses the daily request budget
+   to pace them evenly; 0 turns NWS off in MIX, while standalone NWS above
+   still uses it for every thought.
 
 **BACK** goes to the previous page, or closes settings from page 1. **NEXT**
-cycles pages. The keypad has 0–9, `.`, `-`, DEL, CLR, CANCEL, OK and validates
-coordinates on OK (lat −90..90, lon −180..180).
+cycles pages. The keypad has 0–9, `.`, `-`, DEL, CLR, CANCEL, OK; it validates
+coordinates on OK (lat −90..90, lon −180..180) and NWS SET on OK (0–100).
 
 Short taps on the content area (below the header) are still counted as the
 faint "something touched the glass" sense; header/settings taps are UI only.

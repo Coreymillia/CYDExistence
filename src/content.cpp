@@ -12,7 +12,7 @@
 #include <ArduinoJson.h>
 
 static const char* SOURCE_NAMES[CONTENT_SOURCE_COUNT] = {
-    "CHATBOT", "WIKI", "JOKES", "QUOTES", "MIX"
+    "CHATBOT", "WIKI", "JOKES", "QUOTES", "MIX", "NWS"
 };
 
 const char* contentSourceName(uint8_t idx) {
@@ -21,10 +21,31 @@ const char* contentSourceName(uint8_t idx) {
 
 uint8_t contentSourceCount() { return CONTENT_SOURCE_COUNT; }
 
-uint8_t contentResolveSource(uint8_t configured) {
+uint8_t contentResolveSource(uint8_t configured, uint16_t dailyBudget,
+                             uint8_t nwsPerDay) {
     if (configured != CONTENT_MIX) return configured;
-    // Shuffled deck over all four kinds (CHATBOT + WIKI + JOKES + QUOTES),
-    // so a run never repeats until every kind has had a turn.
+
+    // Spread the configured NWS turns evenly across the daily MIX budget.
+    // E.g. budget=100, NWS/day=2 -> NWS around cycle 25 and 75.
+    static uint16_t nwsAccum = 0;
+    static uint16_t lastBudget = 0;
+    static uint8_t lastNws = 255;
+    if (dailyBudget < 1) dailyBudget = 1;
+    if (dailyBudget != lastBudget || nwsPerDay != lastNws) {
+        lastBudget = dailyBudget;
+        lastNws = nwsPerDay;
+        nwsAccum = nwsPerDay ? (uint16_t)(dailyBudget / 2) : 0;
+    }
+    if (nwsPerDay > 0) {
+        nwsAccum += nwsPerDay;
+        if (nwsAccum >= dailyBudget) {
+            nwsAccum -= dailyBudget;
+            return CONTENT_NWS;
+        }
+    }
+
+    // The other turns rotate through a shuffled four-kind deck
+    // (CHATBOT + WIKI + JOKES + QUOTES), no repeat until all four appear.
     static uint8_t deck[4];
     static uint8_t pos = 4;
     static uint8_t lastPick = 255;
@@ -296,6 +317,47 @@ bool contentFetch(uint8_t source, ContentItem& item, String& error) {
             error = "not a fetchable source";
             return false;
     }
+}
+
+String contentWeatherPromptBlock(const String& period, const String& shortF,
+                                 const String& temp, const String& wind,
+                                 const String& nextName,
+                                 const String& nextShort,
+                                 const String& nextTemp, bool hasAlerts,
+                                 const String& alertSummary) {
+    String s;
+    s.reserve(420);
+    s += "The current local NWS forecast has surfaced:\n";
+    s += "Period: ";
+    s += cleanText(period, 60);
+    s += "\nConditions: ";
+    s += cleanText(shortF, 80);
+    if (temp.length()) {
+        s += "\nTemperature: ";
+        s += cleanText(temp, 20);
+    }
+    if (wind.length()) {
+        s += "\nWind: ";
+        s += cleanText(wind, 40);
+    }
+    if (nextName.length()) {
+        s += "\nNext period: ";
+        s += cleanText(nextName, 40);
+        s += ", ";
+        s += cleanText(nextShort, 80);
+        if (nextTemp.length()) {
+            s += ", ";
+            s += cleanText(nextTemp, 20);
+        }
+    }
+    if (hasAlerts && alertSummary.length()) {
+        s += "\nActive weather alerts nearby: ";
+        s += cleanText(alertSummary, 190);
+    } else {
+        s += "\nActive weather alerts nearby: none.";
+    }
+    s += "\n";
+    return s;
 }
 
 String contentPromptBlock(const ContentItem& item) {

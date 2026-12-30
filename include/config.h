@@ -183,7 +183,10 @@ static inline int groqCompletionBudget(size_t promptChars,
 #define CONTENT_JOKES      2
 #define CONTENT_QUOTES     3
 #define CONTENT_MIX        4
-#define CONTENT_SOURCE_COUNT 5
+#define CONTENT_NWS        5
+#define CONTENT_SOURCE_COUNT 6
+#define DEF_NWS_MIX_PER_DAY 2
+#define MAX_NWS_MIX_PER_DAY 100
 
 // Modes
 #define MODE_CALM  1

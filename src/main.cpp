@@ -43,7 +43,7 @@ static int currentMode = MODE_CALM;
 static bool settingsOpen = false;
 static int settingsPage = 0;
 static bool editorOpen = false;
-static int editorMode = -1;  // 0 = latitude, 1 = longitude
+static int editorMode = -1;  // 0 = latitude, 1 = longitude, 2 = NWS MIX/day
 static String editorValue;
 static int sleepCannedIndex = 0;
 static bool historyOpen = false;
@@ -579,7 +579,8 @@ static void renderMain() {
                                 settings.clockShowUtc, settings.sleepStyle,
                                 settings.clockChime, settings.pauseGroq,
                                 settings.playback,
-                                contentSourceName(settings.contentSource));
+                                contentSourceName(settings.contentSource),
+                                settings.nwsMixPerDay);
     } else if (currentMode == MODE_SCREEN) {
         stopSaver();
         refreshHeader();
@@ -1192,11 +1193,22 @@ static void applyPortalResult() {
     resetWeatherState();
 }
 
+static const char* editorTitle() {
+    if (editorMode == 0) return "LATITUDE";
+    if (editorMode == 1) return "LONGITUDE";
+    return "NWS PER DAY";
+}
+
 static void openEditor(int which) {
     editorOpen = true;
     editorMode = which;
-    editorValue = (which == 0) ? settings.latitude : settings.longitude;
-    displayDrawEditor(which == 0 ? "LATITUDE" : "LONGITUDE", editorValue);
+    if (which == 0)
+        editorValue = settings.latitude;
+    else if (which == 1)
+        editorValue = settings.longitude;
+    else
+        editorValue = String(settings.nwsMixPerDay);
+    displayDrawEditor(editorTitle(), editorValue);
 }
 
 static bool handleEditorTap(int x, int y) {
@@ -1215,6 +1227,25 @@ static bool handleEditorTap(int x, int y) {
         return true;
     }
     if (strcmp(label, "OK") == 0) {
+        if (editorMode == 2) {
+            bool ok = editorValue.length() > 0;
+            long n = 0;
+            for (unsigned i = 0; ok && i < editorValue.length(); i++) {
+                char c = editorValue.charAt(i);
+                if (!isDigit(c)) ok = false;
+                else n = n * 10 + (c - '0');
+                if (n > MAX_NWS_MIX_PER_DAY) ok = false;
+            }
+            if (ok) {
+                settings.nwsMixPerDay = (uint8_t)n;
+                saveSettings(settings);
+                editorOpen = false;
+                renderMain();
+                Serial.printf("[content] NWS MIX/day %u\n",
+                              settings.nwsMixPerDay);
+            }
+            return true;
+        }
         float v;
         bool ok;
         if (editorValue.length() == 0) {
@@ -1244,7 +1275,9 @@ static bool handleEditorTap(int x, int y) {
     } else if (label[0] && strlen(label) == 1) {
         char c = label[0];
         if (editorValue.length() < 12) {
-            if (c == '-') {
+            if (editorMode == 2) {
+                if (isDigit(c) && editorValue.length() < 3) editorValue += c;
+            } else if (c == '-') {
                 if (editorValue.length() == 0) editorValue += '-';
             } else if (c == '.') {
                 if (editorValue.indexOf('.') < 0 && editorValue != "-")
@@ -1254,7 +1287,7 @@ static bool handleEditorTap(int x, int y) {
             }
         }
     }
-    displayDrawEditor(editorMode == 0 ? "LATITUDE" : "LONGITUDE", editorValue);
+    displayDrawEditor(editorTitle(), editorValue);
     return true;
 }
 
@@ -1634,6 +1667,9 @@ static bool handleUiTap(int x, int y) {
                 saveSettings(settings);
                 Serial.printf("[content] source %s\n",
                               contentSourceName(settings.contentSource));
+            } else if (row == 2) {
+                openEditor(2);
+                return true;
             }
         }
         renderMain();
@@ -1767,8 +1803,25 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
     String contentPrompt;
     uint8_t contentKind = CONTENT_CHATBOT;
     if (!demo) {
-        uint8_t want = contentResolveSource(settings.contentSource);
-        if (want != CONTENT_CHATBOT) {
+        uint8_t want = contentResolveSource(settings.contentSource,
+                                             settings.dailyBudget,
+                                             settings.nwsMixPerDay);
+        if (want == CONTENT_NWS) {
+            if (forecastValid) {
+                contentKind = CONTENT_NWS;
+                contentPrompt = contentWeatherPromptBlock(
+                    forecast.periodName, forecast.shortForecast,
+                    forecast.temp, forecast.wind, forecast.nextName,
+                    forecast.nextShort, forecast.nextTemp, weatherHasAlerts,
+                    weatherAlertSummary);
+                Serial.printf("[content] NWS: %s %s %s\n",
+                              forecast.periodName.c_str(),
+                              forecast.shortForecast.c_str(),
+                              forecast.temp.c_str());
+            } else {
+                Serial.println("[content] NWS forecast unavailable; using chatbot");
+            }
+        } else if (want != CONTENT_CHATBOT) {
             ContentItem item;
             String fetchErr;
             if (contentFetch(want, item, fetchErr)) {
@@ -1940,8 +1993,9 @@ static void printStatus(uint32_t nowMs) {
     Serial.printf("Mood: %s  pending touches: %u  last thoughts: %u  history: %d\n",
                   mem.mood[0] ? mem.mood : "(none)", mem.pendingTouches,
                   mem.lastCount, historyCount());
-    Serial.printf("Content source: %s\n",
-                  contentSourceName(settings.contentSource));
+    Serial.printf("Content source: %s  NWS MIX/day: %u\n",
+                  contentSourceName(settings.contentSource),
+                  settings.nwsMixPerDay);
     Serial.printf("CSI diagnostic: %s\n",
                   presenceCsiRunning() ? "running" : "off");
     Serial.printf("Chat thread: open=%s waiting=%s topic=%s\n",
