@@ -690,8 +690,9 @@ static void drawGear(int cx, int cy, uint16_t c) {
 }
 
 void displayDrawHeader(int mode, bool settingsActive, int settingsPage,
-                       uint16_t used, uint16_t budget, bool demoMode,
-                       bool sleeping, bool alertActive, bool questionPending) {
+                       uint16_t used, uint16_t budget, const String& quotaTag,
+                       bool demoMode, bool sleeping, bool alertActive,
+                       bool questionPending) {
     gfx->fillRect(0, 0, SCREEN_W, HEADER_H, bgColor);
     gfx->drawFastHLine(0, HEADER_H - 1, SCREEN_W, HDR_LINE);
 
@@ -737,14 +738,7 @@ void displayDrawHeader(int mode, bool settingsActive, int settingsPage,
     gfx->setCursor((SCREEN_W - tw) / 2, 6);
     gfx->print(label);
 
-    // condensed request counter (just the count), right before the gear
-    char counter[16];
-    if (demoMode) {
-        snprintf(counter, sizeof(counter), "DEMO");
-    } else {
-        snprintf(counter, sizeof(counter), "%u/%u", (unsigned)used,
-                 (unsigned)budget);
-    }
+    // per-model request counter for the selected/active model, right before gear
     uint16_t cc = HDR_ICON;
     if (!demoMode && budget > 0) {
         if (used >= budget) cc = RGB565(255, 110, 90);
@@ -752,11 +746,35 @@ void displayDrawHeader(int mode, bool settingsActive, int settingsPage,
     } else if (demoMode) {
         cc = RGB565(255, 200, 90);
     }
-    int cw = (int)strlen(counter) * 6;
     gfx->setTextSize(1);
-    gfx->setTextColor(cc);
-    gfx->setCursor(HDR_SET_X + 2 - cw, 10);
-    gfx->print(counter);
+    if (demoMode) {
+        const char* counter = "DEMO";
+        int cw = (int)strlen(counter) * 6;
+        gfx->setTextColor(cc);
+        gfx->setCursor(HDR_SET_X + 2 - cw, 10);
+        gfx->print(counter);
+    } else if (quotaTag.length()) {
+        // Tag above count so "120B" + "100/100" never overlaps the alert/sleep icons.
+        int tagW = (int)quotaTag.length() * 6;
+        gfx->setTextColor(HDR_ICON);
+        gfx->setCursor(HDR_SET_X + 2 - tagW, 3);
+        gfx->print(quotaTag);
+        char countBuf[16];
+        snprintf(countBuf, sizeof(countBuf), "%u/%u", (unsigned)used,
+                 (unsigned)budget);
+        int cw = (int)strlen(countBuf) * 6;
+        gfx->setTextColor(cc);
+        gfx->setCursor(HDR_SET_X + 2 - cw, 15);
+        gfx->print(countBuf);
+    } else {
+        char counter[16];
+        snprintf(counter, sizeof(counter), "%u/%u", (unsigned)used,
+                 (unsigned)budget);
+        int cw = (int)strlen(counter) * 6;
+        gfx->setTextColor(cc);
+        gfx->setCursor(HDR_SET_X + 2 - cw, 10);
+        gfx->print(counter);
+    }
 
     drawGear(HDR_SET_X + 24, midY, settingsActive ? HDR_ACTIVE : HDR_ICON);
 

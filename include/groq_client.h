@@ -26,6 +26,7 @@ struct GroqReply {
 
 const char* groqModelName(int idx);   // short label for serial/status
 const char* groqModelLabel(int idx);  // uppercase label for settings UI
+const char* groqModelTag(int idx);    // short header tag (20B / 120B / QWEN)
 const char* groqModelId(int idx);     // Groq API model id
 
 // Provider helpers (Groq free tier or optional paid DeepSeek Flash).
@@ -47,7 +48,9 @@ uint16_t groqModelLimit(int idx);
 uint32_t groqModelResetAt(int idx);
 uint16_t groqTotalUsed();
 uint16_t groqTotalCapacity(uint8_t softLimit = 0);
+uint16_t groqTotalHeadroom(uint8_t softLimit = 0);
 bool groqQuotaHasCapacity(uint8_t softLimit = 0);
+bool groqProbeDue(uint8_t softLimit = 0);
 uint32_t groqNextResetEpoch(time_t now, uint8_t softLimit = 0);
 
 // Sends a chat-completions request. `req` must already contain "messages"

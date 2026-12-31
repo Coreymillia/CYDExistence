@@ -255,8 +255,25 @@ static void setBacklight(uint8_t level) {
 }
 
 static void drawAppHeader(bool sleeping) {
-    displayDrawHeader(currentMode, settingsOpen, settingsPage, mem.dayCount,
-                      settings.dailyBudget, settings.demoMode, sleeping,
+    uint16_t hUsed = 0;
+    uint16_t hLimit = 0;
+    String hTag;
+    if (!settings.demoMode) {
+        uint8_t eff = effectiveProvider(settings);
+        if (eff == PROVIDER_DEEPSEEK) {
+            hUsed = deepseekTotalUsed();
+            hLimit = settings.dailyBudget;
+            hTag = "DS";
+        } else {
+            int mi = settings.model % GROQ_MODEL_COUNT;
+            hUsed = groqModelUsed(mi);
+            hLimit = groqModelLimit(mi);
+            if (hLimit == 0) hLimit = GROQ_MODEL_DAILY_LIMIT;
+            hTag = groqModelTag(mi);
+        }
+    }
+    displayDrawHeader(currentMode, settingsOpen, settingsPage, hUsed, hLimit,
+                      hTag, settings.demoMode, sleeping,
                       weatherValid && weatherHasAlerts,
                       qPendingIcon && !sleeping);
 }
@@ -314,8 +331,15 @@ static bool reloadQuotaTick() {
 
 static bool quotaCanRequest() {
     reloadQuotaTick();
-    return mem.dayCount < settings.dailyBudget &&
-           llmQuotaHasCapacity(settings);
+    bool withinBudget = mem.dayCount < settings.dailyBudget;
+    bool hasCapacity = llmQuotaHasCapacity(settings);
+    if (withinBudget && hasCapacity) return true;
+    // If observed counts look full but a server reset/probe time has passed,
+    // allow one probe request so the model can report its real remaining quota.
+    if (!withinBudget && effectiveProvider(settings) == PROVIDER_GROQ &&
+        groqProbeDue(settings.modelSoftLimit))
+        return true;
+    return false;
 }
 
 static String formatHistoryTime(uint32_t ep) {
@@ -1996,8 +2020,10 @@ static bool waitForTime(uint32_t timeoutMs) {
     return false;
 }
 
-// Quota resets at 00:00 UTC. Spread the remaining requests over the awake
-// time left in this UTC day, regardless of where local midnight falls.
+// Spread the remaining request budget over the awake time left until sleep.
+// Do NOT compress toward UTC midnight: UTC midnight can fall in the middle of
+// an overnight awake window (e.g. 17:00 local for MST), which previously caused
+// all 300 requests to be scheduled at ~1 request/minute before 17:00.
 static uint32_t nextIntervalMs(uint32_t nowMs, bool tValid, time_t epoch) {
     (void)nowMs;
     if (settings.demoMode) {
@@ -2007,19 +2033,21 @@ static uint32_t nextIntervalMs(uint32_t nowMs, bool tValid, time_t epoch) {
     if (!tValid) {
         return (uint32_t)(86400000UL / (uint32_t)budget);
     }
-    int remaining = budget - (int)mem.dayCount;
-    time_t nextMid = nextUtcMidnight(epoch);
+    int remainingBudget = budget - (int)mem.dayCount;
+    int remaining = remainingBudget;
+    if (effectiveProvider(settings) == PROVIDER_GROQ) {
+        int headroom = (int)groqTotalHeadroom(settings.modelSoftLimit);
+        if (headroom < remaining) remaining = headroom;
+    }
     if (remaining <= 0) {
-        uint32_t waitMs = (uint32_t)(nextMid - epoch) * 1000UL;
-        if (waitMs < 60000UL) waitMs = 60000UL;
-        return waitMs + 2000UL;
+        // Let doThought check reset/probe timers and reschedule precisely.
+        return 60000UL;
     }
-    uint32_t awakeSec = awakeSecondsBetween(epoch, nextMid, wakeMin, sleepMin);
-    if (awakeSec < 60) {
-        uint32_t waitMs = (uint32_t)(nextMid - epoch) * 1000UL;
-        if (waitMs < 60000UL) waitMs = 60000UL;
-        return waitMs + 2000UL;
-    }
+    uint32_t awakeSec =
+        (wakeMin == sleepMin)
+            ? 86400UL
+            : (uint32_t)secondsUntilSleep(epoch, wakeMin, sleepMin);
+    if (awakeSec < 60) awakeSec = 60;
     int iv = (int)(awakeSec / (uint32_t)remaining);
     if (iv < 90) iv = 90;
     int jitter = iv / 12;
@@ -2048,11 +2076,13 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
         }
         if (!quotaCanRequest()) {
             time_t next = nextUtcMidnight(epoch);
-            if (settings.provider == PROVIDER_GROQ) {
+            if (effectiveProvider(settings) == PROVIDER_GROQ) {
                 uint32_t qr =
                     groqNextResetEpoch(epoch, settings.modelSoftLimit);
                 if (qr > (uint32_t)epoch && qr < (uint32_t)next)
                     next = (time_t)qr;
+                else if (qr == 0)
+                    next = epoch + 900;  // fallback probe window
             }
             nextThoughtAt = nowMs +
                             (uint32_t)((int32_t)(next - epoch) + 2) * 1000UL;
@@ -2279,7 +2309,7 @@ static void printStatus(uint32_t nowMs) {
     for (int mi = 0; mi < GROQ_MODEL_COUNT; mi++) {
         uint32_t ra = groqModelResetAt(mi);
         if (ra != 0 && tv && ra > (uint32_t)qep)
-            Serial.printf("  %s reset in %lds\n", groqModelName(mi),
+            Serial.printf("  %s probe/reset in %lds\n", groqModelName(mi),
                           (long)(ra - (uint32_t)qep));
     }
     Serial.printf("Colors: bg %s, text %s  typing:%s fx:%s scroll:%s\n",
@@ -2635,7 +2665,7 @@ void loop() {
         if (dk != mem.dayKey) {
             mem.dayKey = dk;
             changed = true;
-            Serial.printf("[day] UTC day %u (per-model server reset timers govern quota)\n",
+            Serial.printf("[day] UTC day %u (Groq counts kept from response headers)\n",
                           dk);
         }
         uint16_t total = llmTotalUsed(settings);

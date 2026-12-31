@@ -100,9 +100,10 @@ The top bar is always present during normal operation:
   from newest history entry (history index 0).
 - Centre shows a compact **M1**…**M8** mode tag, or **S1/9**…**S9/9** in
   settings.
-- **Request counter** right of centre shows total requests used across the
-  three models over the configured daily budget (`19/300`; turns amber at 80%
-  of the local budget and red at the local safety cap); demo mode shows `DEMO`.
+- **Request counter** right of centre shows the **selected model's** observed
+  usage over its own limit, labelled with a short model tag (`20B 19/100`,
+  `120B 7/100`, `QWEN 3/100`; DeepSeek shows `DS 4/300`). Turns amber at 80%
+  of that model's limit and red at the cap; demo mode shows `DEMO`.
 - **Red exclamation mark** appears when NWS has an active weather alert;
   tap it to jump straight to Mode 4.
 - **Sleep icon** — a small crescent moon appears while in the sleep window.
@@ -603,8 +604,9 @@ request starts with the model selected in **Settings → Page 8 → MODEL** (def
 (default **90**, adjustable 10–100 in steps of 5) or returns HTTP 429, the same
 request is automatically retried on the next model in order (`20b → 120b →
 Qwen`, wrapping from the selected model). Models at/above their effective cap
-are skipped on later requests until their reset timer passes; then requests
-return to the preferred model. With the default 90 cap and a 100/model free
+are skipped on later requests until their probe/reset time passes; then one
+probe request refreshes the count from the headers and requests return to the
+preferred model when capacity exists. With the default 90 cap and a 100/model free
 limit, the device moves on at 90 and leaves **10 requests of headroom per
 model** for other projects, avoiding most 429s. Setting SWITCH AT to 100 means
 switch only when the server limit or an actual 429 is hit. `gpt-oss` models run
@@ -617,8 +619,8 @@ saved 75/100 budgets migrate once to 300) and can be set from 1 to 300 in
 settings or the portal. The header counter shows total used across models over
 this configured budget.
 
-**Server-reported count and reset are authoritative.** Every Groq response is
-inspected for:
+**Server-reported counts are authoritative.** Every Groq response is inspected
+for:
 
 - `x-ratelimit-limit-requests`
 - `x-ratelimit-remaining-requests`
@@ -626,14 +628,19 @@ inspected for:
 - `x-ratelimit-reset-requests`
 - `retry-after`
 
-Each model stores its own `used`, `limit`, `resetAt`, and fallback UTC day key.
-On every call the model's used count is updated from the response headers (not
-just incremented locally), and its reset timer is set from the reset duration
-header (`1m26.4s`, `2h3m`, `15m`, plain seconds, etc.). There is **no hard
-local zeroing at a UTC boundary** anymore: a model resets when its server reset
-timer passes (or, only if no reset header has ever been seen, on the UTC-day
-fallback). The counter is synced to the header/memory right after every
-request; serial logs each response:
+Each model stores the last server-reported `used`/`limit` plus a probe/reset
+timestamp. **Counts are never zeroed by a local timer or UTC day boundary.**
+If Groq restores quota gradually (trickle-back/rolling) or another application
+uses the same key, the count stays at its last known value until that model is
+called again. When a model reaches its effective cap (`min(server limit,
+SWITCH AT)`), it is skipped until its probe time (`reset-requests`, or a
+15-minute fallback from a 429); then one probe request is allowed to refresh
+the real count from the response headers. Network failures leave the last
+known values untouched instead of inventing local increments. A 429 marks the
+model full until the next probe and the request fails over to another **Groq**
+model; only Groq models are failover targets — DeepSeek is used only when
+explicitly selected (or via DeepSeek peak saver outside peak hours). Serial
+logs every response:
 
 ```
 [groq] gpt-oss-20b http=429 used=100/100 reset=900s
@@ -641,30 +648,35 @@ request; serial logs each response:
 [groq] gpt-oss-120b ok tokens=... (p=... c=...) finish=stop
 ```
 
-If a request returns 429 without headers, that model is marked full and given
-a 15-minute fallback reset while the next model handles the request. If a call
-fails with no headers (e.g. network error), the attempt is counted locally for
-that model. Models are persisted in NVS namespace `quota`, key `gm` as a compact
-36-byte blob (`used:16, limit:16, resetAt:32, dayKey:32` × 3); the memory JSON
-and legacy `q2` aggregate record still mirror total used for the header. Serial
-`resetquota` clears all three model counters and limits back to the fallback.
+The header counter shows the selected Groq model's observed usage over its
+own server limit (e.g. `120B 12/100`); DeepSeek shows its local request count
+over the software budget. All per-model observed counts are shown by serial
+`status`. Because Groq's headers are account/model-level, external usage on the
+same key is reflected once that model is next called. Models are persisted in
+NVS namespace `quota`, key `gm` as a compact 36-byte blob (`used:16,
+limit:16, resetAt:32, dayKey:32` × 3); the legacy `q2` aggregate still mirrors
+the active total. Serial `resetquota` clears the saved counters for a fresh
+sync.
 
-Scheduling spreads the remaining software budget over awake time left until
-the next UTC midnight as a pacing heuristic:
+Scheduling spreads the remaining budget over **awake time left until sleep**,
+using the lower of the software budget remaining and the summed per-model
+headroom:
 
 ```
-remaining        = budget - totalUsed
-nextUtcMidnight  = (epoch / 86400 + 1) * 86400
-awakeSecLeft     = seconds of awake window in [now, nextUtcMidnight)
-interval         = awakeSecLeft / remaining    (±8% jitter, min 60s)
+remainingBudget = budget - totalObservedUsed
+modelHeadroom   = sum(max(0, effectiveModelLimit[i] - used[i]))
+remaining       = min(remainingBudget, modelHeadroom)
+awakeSecLeft    = seconds until sleep (or 86400 if always-awake)
+interval        = awakeSecLeft / remaining    (±8% jitter, min 60s, floor 90s)
 ```
 
-`awakeSecLeft` handles overnight windows (e.g. ON 10:00, OFF 02:00) and any
-UTC/local offset by walking in minute steps. This UTC midnight is only used to
-pace requests; it does not reset the per-model counts. If the software budget
-or all three model quotas are exhausted, the next thought waits for the
-earliest known server reset timer (falling back to UTC midnight). When the
-device is in its OFF/sleep window it runs the screensaver and sends nothing.
+Lining the horizon up with the local wake/sleep window fixes the old bug where
+an overnight wake window crossed UTC midnight (e.g. 17:00 local in MST) and
+compressed all 300 requests into the few awake hours before that UTC boundary
+(~1 request/minute). When the budget or all model headroom is exhausted, the
+next check waits for the earliest probe time (falling back to a 15-minute
+probe window), not for UTC midnight. When the device is in its OFF/sleep window
+it runs the screensaver and sends nothing.
 
 Request size: the project enforces a **2,000-token ceiling per request**
 (`GROQ_REQUEST_TOKEN_CAP`). Completion caps are reduced dynamically based on a
@@ -790,7 +802,7 @@ with gaps accepted.
 | `csical` | treat the current room as quiet and learn for 10 s |
 | `csistop` | stop CSI diagnostic and restore WiFi settings |
 | `resetmem` | clear the persistent character memory |
-| `resetquota` | clear all three model request counters and reset timers |
+| `resetquota` | clear saved model counters and probe times for a fresh response sync |
 | `clearhist` | clear the saved generated-thought history |
 | `clearchat` | clear chat history and the open conversation thread |
 | `triviareset` | clear trivia score, streak, and saved question |

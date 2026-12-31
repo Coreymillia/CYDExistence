@@ -56,6 +56,12 @@ const char* groqModelLabel(int idx) {
     return LABELS[idx];
 }
 
+const char* groqModelTag(int idx) {
+    static const char* TAGS[GROQ_MODEL_COUNT] = {"20B", "120B", "QWEN"};
+    if (idx < 0 || idx >= GROQ_MODEL_COUNT) return "?";
+    return TAGS[idx];
+}
+
 const char* groqModelId(int idx) {
     if (idx < 0 || idx >= GROQ_MODEL_COUNT) return "";
     return MODELS[idx].id;
@@ -153,23 +159,12 @@ bool groqQuotaTick(time_t now) {
     uint32_t nowEp = (uint32_t)now;
     uint32_t dk = utcDayKey(now);
     bool changed = false;
+    // Groq request usage is NOT cleared by a local timer. Keep the last
+    // response-reported count; once resetAt passes, modelHasCapacity() allows
+    // a probe request to re-read the real remaining count from the server
+    // (handles trickle-back / rolling refills and external usage).
     for (int i = 0; i < GROQ_MODEL_COUNT; i++) {
-        if (sQuota[i].resetAt != 0 && nowEp >= sQuota[i].resetAt) {
-            Serial.printf("[quota] %s reset timer elapsed (%u used -> 0)\n",
-                          groqModelName(i), sQuota[i].used);
-            sQuota[i].used = 0;
-            sQuota[i].resetAt = 0;
-            sQuota[i].dayKey = dk;
-            changed = true;
-        } else if (sQuota[i].resetAt == 0 && sQuota[i].dayKey != 0 &&
-                   sQuota[i].dayKey != dk) {
-            // Fallback only when no server reset timestamp is known.
-            Serial.printf("[quota] %s UTC fallback day rollover (%u used -> 0)\n",
-                          groqModelName(i), sQuota[i].used);
-            sQuota[i].used = 0;
-            sQuota[i].dayKey = dk;
-            changed = true;
-        } else if (sQuota[i].dayKey == 0) {
+        if (sQuota[i].dayKey != dk) {
             sQuota[i].dayKey = dk;
             changed = true;
         }
@@ -237,13 +232,41 @@ uint16_t groqTotalCapacity(uint8_t softLimit) {
     return total > 65535 ? (uint16_t)65535 : (uint16_t)total;
 }
 
+uint16_t groqTotalHeadroom(uint8_t softLimit) {
+    uint32_t total = 0;
+    for (int i = 0; i < GROQ_MODEL_COUNT; i++) {
+        uint16_t cap = effectiveModelLimit(i, softLimit);
+        if (sQuota[i].used < cap) total += cap - sQuota[i].used;
+    }
+    return total > 65535 ? (uint16_t)65535 : (uint16_t)total;
+}
+
+static bool probeAllowed(int idx, time_t now) {
+    return sQuota[idx].resetAt != 0 && now > 1700000000 &&
+           (uint32_t)now >= sQuota[idx].resetAt;
+}
+
 static bool modelHasCapacity(int idx, uint8_t softLimit) {
-    return sQuota[idx].used < effectiveModelLimit(idx, softLimit);
+    if (sQuota[idx].used < effectiveModelLimit(idx, softLimit)) return true;
+    // At the soft/hard cap, allow one probe once the server reset time has
+    // arrived so headers can refresh the real used count.
+    return probeAllowed(idx, time(nullptr));
 }
 
 bool groqQuotaHasCapacity(uint8_t softLimit) {
     for (int i = 0; i < GROQ_MODEL_COUNT; i++) {
         if (modelHasCapacity(i, softLimit)) return true;
+    }
+    return false;
+}
+
+bool groqProbeDue(uint8_t softLimit) {
+    time_t now = time(nullptr);
+    if (now <= 1700000000) return false;
+    for (int i = 0; i < GROQ_MODEL_COUNT; i++) {
+        if (sQuota[i].used >= effectiveModelLimit(i, softLimit) &&
+            probeAllowed(i, now))
+            return true;
     }
     return false;
 }
@@ -352,24 +375,27 @@ static void updateModelQuota(int idx, int code, int lim, int rem, int usedHdr,
                 sQuota[idx].resetAt = ra;
                 changed = true;
             }
+        } else if (sQuota[idx].resetAt <= nowEp) {
+            // No reset header: use a 15-minute probe window only.
+            sQuota[idx].resetAt = nowEp + 900;
+            changed = true;
         }
     }
     if (code == 429) {
+        // A 429 means this model has no requests available right now. Trust
+        // the response headers when present; otherwise mark it full and use
+        // Groq's suggested 15-minute retry window until the next probe.
         if (used < 0 && sQuota[idx].used < sQuota[idx].limit) {
             sQuota[idx].used = sQuota[idx].limit;
             changed = true;
         }
-        if (sQuota[idx].resetAt == 0 && nowEp > 0) {
-            sQuota[idx].resetAt = nowEp + 900;  // Groq hint: retry in 15 min
-            changed = true;
-        }
-    } else if (used < 0) {
-        // No usable headers (network error or proxy): count the attempt locally.
-        if (sQuota[idx].used < 65535) {
-            sQuota[idx].used++;
+        if (nowEp > 0 && sQuota[idx].resetAt <= nowEp) {
+            sQuota[idx].resetAt = nowEp + 900;
             changed = true;
         }
     }
+    // No usable headers (network error/proxy): keep the last known values;
+    // do not invent or reset a local counter.
     if (changed) groqQuotaSave();
 }
 
