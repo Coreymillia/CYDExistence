@@ -7,6 +7,7 @@ void sceneStart(const String& text, const String& mood, uint32_t now,
                 bool animate, bool typewriter);
 void sceneUpdate(uint32_t now);
 void sceneStop();
+void sceneReleaseCanvas();
 bool sceneTypingActive();
 void sceneSetOneShot(bool on);
 bool sceneTakePlaybackDue();

@@ -8,6 +8,7 @@
 #include "settings.h"
 #include "memory.h"
 #include "display.h"
+#include "scene.h"
 #include "brain.h"
 #include "touch_sense.h"
 #include "portal.h"
@@ -20,6 +21,7 @@
 #include "sd_store.h"
 #include "trivia.h"
 #include "groq_client.h"
+#include "pixeljoy.h"
 
 static Settings settings;
 static Memory mem;
@@ -629,6 +631,11 @@ static void renderTrivia() {
 static void beginTriviaQuestion(uint32_t nowMs) {
     (void)nowMs;
     if (triviaWaiting) return;
+    if (pixelJoyBleActive()) {
+        triviaStatus = "BLE active - reboot first";
+        renderTrivia();
+        return;
+    }
     if (!llmHasKey(settings)) {
         triviaStatus = "API key not set";
         renderTrivia();
@@ -1159,6 +1166,11 @@ static int classifyCheckInReply(const String& raw) {
 
 static void sendChat() {
     if (chatWaiting) return;
+    if (pixelJoyBleActive()) {
+        chatStatus = "BLE active - reboot first";
+        redrawChat();
+        return;
+    }
     String msg = chatInput;
     msg.trim();
     if (msg.length() == 0) return;
@@ -2062,6 +2074,10 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
     const bool demo = settings.demoMode;
 
     if (!demo) {
+        if (pixelJoyBleActive()) {
+            nextThoughtAt = nowMs + 60000UL;
+            return;
+        }
         if (!tValid && !forced) {
             nextThoughtAt = nowMs + 60000UL;
             return;
@@ -2202,6 +2218,7 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
 
 static void maybeFetchWeather(uint32_t nowMs) {
     if (currentMode == MODE_TRIVIA) return;
+    if (pixelJoyBleActive()) return;  // keep BLE memory free of TLS
     if (!settings.hasGps()) return;
     if (WiFi.status() != WL_CONNECTED) return;
     if (settingsOpen || editorOpen || displayTypingActive()) return;
@@ -2374,10 +2391,11 @@ static void printPrompt() {
 
 static void handleSerialLine(String line) {
     line.trim();
+    String raw = line;
     String cmd = line;
     cmd.toLowerCase();
     if (cmd == "help") {
-        Serial.println("commands: status, prompt, think, mode, invert, rgb, demo, portal, presence, csitest, csistat, csical, csistop, resetmem, resetquota, clearhist, clearchat, triviareset, reboot");
+        Serial.println("commands: status, prompt, think, mode, invert, rgb, demo, portal, presence, csitest, csistat, csical, csistop, pjscan, pjtest [text], resetmem, resetquota, clearhist, clearchat, triviareset, reboot");
     } else if (cmd == "status") {
         printStatus(millis());
     } else if (cmd == "prompt") {
@@ -2419,6 +2437,28 @@ static void handleSerialLine(String line) {
         presenceCsiCommand("cal");
     } else if (cmd == "csihelp") {
         presenceCsiCommand("help");
+    } else if (cmd == "pjscan") {
+        presenceCsiStop();
+        displayStop();
+        displayReleaseCanvases();
+        sceneReleaseCanvas();
+        Serial.printf("[pj] heap before BLE: %u\n", ESP.getFreeHeap());
+        pixelJoyScan();
+        Serial.printf("[pj] heap after scan: %u (BLE active: reboot to restore normal TLS memory)\n",
+                      ESP.getFreeHeap());
+    } else if (cmd == "pjtest" || cmd.startsWith("pjtest ")) {
+        String pjText = raw.length() > 7 ? raw.substring(7) : String("MOTE TEST");
+        pjText.trim();
+        if (pjText.length() == 0) pjText = "MOTE TEST";
+        presenceCsiStop();
+        displayStop();
+        displayReleaseCanvases();
+        sceneReleaseCanvas();
+        Serial.printf("[pj] test text: '%s' (heap %u)\n", pjText.c_str(),
+                      ESP.getFreeHeap());
+        bool ok = pixelJoySendText(pjText);
+        Serial.printf("[pj] result: %s  free heap: %u\n",
+                      ok ? "OK" : "FAILED", ESP.getFreeHeap());
     } else if (cmd == "portal") {
         presenceCsiStop();
         displayStop();

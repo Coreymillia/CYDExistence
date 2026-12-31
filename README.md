@@ -762,6 +762,24 @@ best-effort and still shown.
   your screen N times." Header/settings/editor taps are UI only. A 3-second hold
   opens the setup portal.
 
+## PixelJoy BLE LED panel (Stage-2 POC)
+
+A serial-triggered BLE proof of concept is included in `src/pixeljoy.cpp`.
+It scans for PixelJoy `P0xx` advertisements, negotiates MTU 512, completes the
+CCHIP handshake, reads panel properties, uploads a short 1-bpp glyph text file
+(5x7 built-in font) in a single `SEND_FILE` frame, and sends the `SHOW_TEXT`
+marquee command. Verified live against a `P0AD_2207` 96x16 panel.
+
+- `pjscan` — scan and log nearby PixelJoy panels.
+- `pjtest [text]` — scan/connect/send text (default `MOTE TEST`). The POC is
+  limited to text that fits one 247-byte SEND_FILE frame (~11 chars on a 16px
+  panel); multi-packet chunking, settings, live thought mirroring, WiFi-off
+  during BLE, and automatic reconnect are planned for Stage 3.
+- BLE-only init releases Classic BT memory; before BLE starts, the optional
+  off-screen canvases are freed to make room on the heap. While the BLE stack
+  is active, automatic Groq/weather requests are paused (TLS memory); reboot
+  restores normal operation.
+
 ## Optional SD card life log (Phase 3)
 The CYD's SD slot is optional and mounted on its own **HSPI bus** (CS 5, SCK
 18, MISO 19, MOSI 23) so it does not touch display/touch pins. If no card is
@@ -806,6 +824,8 @@ with gaps accepted.
 | `clearhist` | clear the saved generated-thought history |
 | `clearchat` | clear chat history and the open conversation thread |
 | `triviareset` | clear trivia score, streak, and saved question |
+| `pjscan` | Stage-2 PixelJoy BLE proof of concept: scan for P0xx LED panels |
+| `pjtest [text]` | Stage-2 POC: connect to first PixelJoy panel and send short text (default `MOTE TEST`) |
 | `reboot` | restart |
 
 ## WiFi CSI presence sensing

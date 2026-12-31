@@ -1208,6 +1208,27 @@ void displayClearAll(int mode) {
     (void)mode;
 }
 
+void displayReleaseCanvases() {
+    displayStop();
+    if (textCanvas) {
+        delete textCanvas;
+        textCanvas = nullptr;
+    }
+    canvasReady = false;
+    if (m5Canvas) {
+        delete m5Canvas;
+        m5Canvas = nullptr;
+    }
+    m5CanvasReady = false;
+    if (mainCanvas) {
+        delete mainCanvas;
+        mainCanvas = nullptr;
+    }
+    mainCanvasReady = false;
+    vpCanvas = nullptr;
+    vpCanvasReady = false;
+}
+
 void displayStop() {
     sceneStop();
     playbackDue = false;

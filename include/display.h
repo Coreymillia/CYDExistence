@@ -22,6 +22,9 @@ uint8_t displayBgCount();
 uint8_t displayTextCount();
 
 void displayBacklight(uint8_t level);   // 0..255
+// Release optional off-screen canvases to free heap for BLE-only memory
+// pressure (used by the PixelJoy proof of concept; reboot restores them).
+void displayReleaseCanvases();
 // Fast single-window RGB565 blit from a row-major RAM buffer.
 void displayBlitRGB565(int16_t x, int16_t y, const uint16_t* pixels,
                        int16_t w, int16_t h);

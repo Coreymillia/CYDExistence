@@ -1212,6 +1212,16 @@ void sceneStop() {
     sceneDueSignaled = false;
 }
 
+void sceneReleaseCanvas() {
+    sceneStop();
+    if (skyCanvas) {
+        delete skyCanvas;
+        skyCanvas = nullptr;
+    }
+    skyCanvasReady = false;
+    skyTgt = nullptr;
+}
+
 bool sceneTypingActive() {
     if (!sceneActive) return false;
     return scenePhase == SC_POP || scenePhase == SC_TYPING;
