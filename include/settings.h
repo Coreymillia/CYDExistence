@@ -35,6 +35,11 @@ struct Settings {
     bool sdEnabled = true;     // optional SD life log
     uint8_t model = 0;         // preferred Groq model index (0..GROQ_MODEL_COUNT-1)
     uint8_t modelSoftLimit = DEF_MODEL_SOFT_LIMIT;  // switch models before 429
+    bool pjEnabled = false;    // PixelJoy BLE live mirror (new thoughts/chat)
+    String pjAddress;          // saved PixelJoy BLE address (aa:bb:cc:dd:ee:ff)
+    String pjModel;            // saved PixelJoy PID (e.g. P0AD)
+    uint8_t pjColor = 0;       // 0 white,1 red,2 green,3 blue,4 cyan,5 yellow,6 orange,7 purple
+    uint8_t pjSpeed = 2;       // 0 slow(12),1 normal(25),2 fast(50)
     String latitude;           // decimal degrees, empty = not set
     String longitude;
 

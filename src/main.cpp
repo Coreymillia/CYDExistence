@@ -1,5 +1,8 @@
 #include <Arduino.h>
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
+#include <esp_bt.h>
 #include <time.h>
 #include <stdlib.h>
 #include <Preferences.h>
@@ -834,7 +837,10 @@ static void renderMain() {
                                 settings.modelSoftLimit,
                                 String(providerName(settings.provider)),
                                 settings.deepseekKey.length() > 0,
-                                settings.deepseekPeakSaver);
+                                settings.deepseekPeakSaver,
+                                settings.pjEnabled,
+                                String(pixelJoyColorName(settings.pjColor)),
+                                String(pixelJoySpeedName(settings.pjSpeed)));
     } else if (currentMode == MODE_SCREEN) {
         stopSaver();
         refreshHeader();
@@ -868,6 +874,58 @@ static void renderMain() {
             displayClearContent();
         }
     }
+}
+
+// Briefly release display canvases + WiFi, send the newest message to the
+// PixelJoy panel over BLE, then restore WiFi and canvases.
+static bool pixelJoyMirror(const String& text, bool force) {
+    if (!force) {
+        if (asleep || !settings.pjEnabled) return false;
+        if (settings.pjAddress.length() < 6 ||
+            settings.pjModel.length() < 4) {
+            Serial.println("[pj] live skipped: no saved panel (run pjtest or set in AP)");
+            return false;
+        }
+    }
+    if (text.length() == 0) return false;
+    Serial.printf("[pj] mirroring %u chars (WiFi off -> BLE -> WiFi on)\n",
+                  (unsigned)text.length());
+    displayStop();
+    sceneReleaseCanvas();
+    displayReleaseCanvases();
+    String oldAddr = settings.pjAddress;
+    String oldModel = settings.pjModel;
+    String ssid = settings.wifiSsid;
+    String pass = settings.wifiPass;
+    bool hadWifi = ssid.length() > 0;
+    if (hadWifi) {
+        WiFi.disconnect(false);
+        WiFi.mode(WIFI_OFF);
+        delay(120);
+    }
+    bool ok = pixelJoySendMessage(settings, text, true);
+    if (settings.pjAddress != oldAddr || settings.pjModel != oldModel)
+        saveSettings(settings);
+    if (hadWifi) {
+        WiFi.mode(WIFI_STA);
+        WiFi.setAutoReconnect(true);
+        WiFi.begin(ssid.c_str(), pass.c_str());
+        uint32_t wstart = millis();
+        while (WiFi.status() != WL_CONNECTED &&
+               millis() - wstart < 8000UL) {
+            delay(50);
+        }
+        delay(250);
+        Serial.printf("[pj] WiFi restored: status=%d ip=%s dns=%s rssi=%d\n",
+                      (int)WiFi.status(),
+                      WiFi.localIP().toString().c_str(),
+                      WiFi.dnsIP().toString().c_str(), WiFi.RSSI());
+        lastWifiTry = millis();
+    }
+    displayAllocateCanvases();
+    Serial.printf("[pj] mirror %s, heap %u, WiFi reconnecting\n",
+                  ok ? "OK" : "FAILED", ESP.getFreeHeap());
+    return ok;
 }
 
 static void changeMode(int dir) {
@@ -1239,6 +1297,8 @@ static void sendChat() {
         uint32_t sdEpoch = ep > 1700000000 ? (uint32_t)ep : 0;
         sdLogEvent("CHAT", msg, r.reply, sdEpoch);
         Serial.printf("[chat] %s\n", r.reply.c_str());
+        if (settings.pjEnabled && !asleep)
+            pixelJoyMirror(r.reply, false);
         leaveChatWithReply(r.reply);
         return;
     }
@@ -1960,7 +2020,7 @@ static bool handleUiTap(int x, int y) {
                                   (unsigned)settings.modelSoftLimit);
                 }
             }
-        } else {  // page 9: provider / peak saver / DeepSeek status
+        } else if (settingsPage == 8) {  // page 9: provider / peak saver / DeepSeek status
             if (row == 0 && (leftArrow || rightArrow)) {
                 int idx = settings.provider;
                 if (rightArrow)
@@ -1982,6 +2042,37 @@ static bool handleUiTap(int x, int y) {
                 bool res = portalRun(settings);
                 applyPortalResult();
                 if (res) settingsOpen = false;
+            }
+        } else {  // page 10: PixelJoy BLE LED panel
+            if (row == 0) {
+                settings.pjEnabled = !settings.pjEnabled;
+                saveSettings(settings);
+                Serial.printf("[pj] enabled %s\n",
+                              settings.pjEnabled ? "on" : "off");
+            } else if (row == 1 && (leftArrow || rightArrow)) {
+                int idx = settings.pjColor;
+                if (rightArrow)
+                    idx = (idx + 1) % pixelJoyColorCount();
+                else
+                    idx = (idx + pixelJoyColorCount() - 1) %
+                          pixelJoyColorCount();
+                settings.pjColor = (uint8_t)idx;
+                saveSettings(settings);
+                Serial.printf("[pj] color %s\n",
+                              pixelJoyColorName(settings.pjColor));
+            } else if (row == 2 && (leftArrow || rightArrow)) {
+                int idx = settings.pjSpeed;
+                if (rightArrow)
+                    idx = (idx + 1) % 3;
+                else
+                    idx = (idx + 2) % 3;
+                settings.pjSpeed = (uint8_t)idx;
+                saveSettings(settings);
+                Serial.printf("[pj] speed %s\n",
+                              pixelJoySpeedName(settings.pjSpeed));
+            } else if (row == 3) {
+                presenceCsiStop();
+                pixelJoyMirror(String("MOTE TEST"), true);
             }
         }
         renderMain();
@@ -2186,6 +2277,10 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
         time_t sdNow = t > 0 ? t : time(nullptr);
         sdLogEvent("THOUGHT", r.mood, r.thought,
                    sdNow > 1700000000 ? (uint32_t)sdNow : 0);
+        if (settings.pjEnabled && !asleep) {
+            pixelJoyMirror(r.thought, false);
+            nowMs = millis();
+        }
         transientReplyActive = false;
         if (!settingsOpen && !historyOpen && !questionOpen && !chatOpen &&
             !announceActive) {
@@ -2290,10 +2385,12 @@ static void printStatus(uint32_t nowMs) {
     Serial.printf("Mode: %d  settings: %s (page %d)  editor: %s  thought: %s\n",
                   currentMode, settingsOpen ? "open" : "closed", settingsPage,
                   editorOpen ? "open" : "closed", haveThought ? "yes" : "no");
-    Serial.printf("WiFi: %s  IP: %s  RSSI: %d\n",
+    Serial.printf("WiFi: %s  IP: %s  RSSI: %d  gw: %s  dns: %s\n",
                   WiFi.status() == WL_CONNECTED ? "connected" : "offline",
                   WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "-",
-                  WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0);
+                  WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0,
+                  WiFi.status() == WL_CONNECTED ? WiFi.gatewayIP().toString().c_str() : "-",
+                  WiFi.status() == WL_CONNECTED ? WiFi.dnsIP().toString().c_str() : "-");
     Serial.printf("SSID: %s  provider: %s  active key set: %s  Groq key: %s  DeepSeek key: %s\n",
                   settings.wifiSsid.c_str(), providerName(settings.provider),
                   llmHasKey(settings) ? "yes" : "no",
@@ -2345,6 +2442,13 @@ static void printStatus(uint32_t nowMs) {
     Serial.printf("Content source: %s  NWS MIX/day: %u\n",
                   contentSourceName(settings.contentSource),
                   settings.nwsMixPerDay);
+    Serial.printf("PixelJoy: enabled=%s addr=%s model=%s color=%s speed=%s BLE=%s\n",
+                  settings.pjEnabled ? "yes" : "no",
+                  settings.pjAddress.length() ? settings.pjAddress.c_str() : "-",
+                  settings.pjModel.length() ? settings.pjModel.c_str() : "-",
+                  pixelJoyColorName(settings.pjColor),
+                  pixelJoySpeedName(settings.pjSpeed),
+                  pixelJoyBleActive() ? "active" : "off");
     Serial.printf("CSI diagnostic: %s\n",
                   presenceCsiRunning() ? "running" : "off");
     Serial.printf("SD card: %s\n", sdStatus().c_str());
@@ -2395,7 +2499,7 @@ static void handleSerialLine(String line) {
     String cmd = line;
     cmd.toLowerCase();
     if (cmd == "help") {
-        Serial.println("commands: status, prompt, think, mode, invert, rgb, demo, portal, presence, csitest, csistat, csical, csistop, pjscan, pjtest [text], resetmem, resetquota, clearhist, clearchat, triviareset, reboot");
+        Serial.println("commands: status, prompt, think, mode, invert, rgb, demo, portal, presence, csitest, csistat, csical, csistop, pjscan, pjtest [text], pjson, pjoff, resetmem, resetquota, clearhist, clearchat, triviareset, reboot");
     } else if (cmd == "status") {
         printStatus(millis());
     } else if (cmd == "prompt") {
@@ -2440,25 +2544,74 @@ static void handleSerialLine(String line) {
     } else if (cmd == "pjscan") {
         presenceCsiStop();
         displayStop();
-        displayReleaseCanvases();
         sceneReleaseCanvas();
-        Serial.printf("[pj] heap before BLE: %u\n", ESP.getFreeHeap());
+        displayReleaseCanvases();
         pixelJoyScan();
-        Serial.printf("[pj] heap after scan: %u (BLE active: reboot to restore normal TLS memory)\n",
-                      ESP.getFreeHeap());
+        displayAllocateCanvases();
+        if (!asleep) renderMain();
+        Serial.printf("[pj] scan done, heap %u\n", ESP.getFreeHeap());
     } else if (cmd == "pjtest" || cmd.startsWith("pjtest ")) {
         String pjText = raw.length() > 7 ? raw.substring(7) : String("MOTE TEST");
         pjText.trim();
         if (pjText.length() == 0) pjText = "MOTE TEST";
         presenceCsiStop();
-        displayStop();
-        displayReleaseCanvases();
-        sceneReleaseCanvas();
-        Serial.printf("[pj] test text: '%s' (heap %u)\n", pjText.c_str(),
-                      ESP.getFreeHeap());
-        bool ok = pixelJoySendText(pjText);
-        Serial.printf("[pj] result: %s  free heap: %u\n",
+        bool ok = pixelJoyMirror(pjText, true);
+        if (!asleep) renderMain();
+        Serial.printf("[pj] test result: %s  free heap: %u\n",
                       ok ? "OK" : "FAILED", ESP.getFreeHeap());
+    } else if (cmd == "pjson") {
+        settings.pjEnabled = true;
+        saveSettings(settings);
+        Serial.printf("[pj] enabled (addr=%s model=%s color=%s speed=%s)\n",
+                      settings.pjAddress.c_str(), settings.pjModel.c_str(),
+                      pixelJoyColorName(settings.pjColor),
+                      pixelJoySpeedName(settings.pjSpeed));
+    } else if (cmd == "pjoff") {
+        settings.pjEnabled = false;
+        saveSettings(settings);
+        Serial.println("[pj] disabled");
+    } else if (cmd == "nettest") {
+        IPAddress ip;
+        bool dnsOk = WiFi.hostByName("api.groq.com", ip);
+        Serial.printf("[net] dns api.groq.com ok=%s ip=%s\n",
+                      dnsOk ? "yes" : "no", ip.toString().c_str());
+        WiFiClientSecure client;
+        client.setInsecure();
+        client.setTimeout(8000);
+        bool conn = client.connect("api.groq.com", 443);
+        Serial.printf("[net] tcp443 api.groq.com=%s\n",
+                      conn ? "yes" : "no");
+        if (conn) client.stop();
+        WiFiClient plain;
+        plain.setTimeout(5000);
+        bool g = plain.connect(WiFi.gatewayIP(), 80);
+        Serial.printf("[net] tcp80 gateway=%s\n", g ? "yes" : "no");
+        if (g) plain.stop();
+        {
+            WiFiClientSecure c3;
+            c3.setInsecure();
+            HTTPClient h;
+            h.setTimeout(15000);
+            h.setReuse(false);
+            if (h.begin(c3, GROQ_ENDPOINT)) {
+                int hc = h.GET();
+                Serial.printf("[net] HTTPClient groq GET=%d (%s)\n", hc,
+                              h.errorToString(hc).c_str());
+                h.end();
+            }
+            WiFiClientSecure c4;
+            c4.setInsecure();
+            HTTPClient h2;
+            h2.setTimeout(15000);
+            h2.setReuse(false);
+            if (h2.begin(c4, GROQ_ENDPOINT)) {
+                int hc = h2.POST(String("{\"model\":\"openai/gpt-oss-20b\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"));
+                Serial.printf("[net] HTTPClient groq POST=%d (%s)\n", hc,
+                              h2.errorToString(hc).c_str());
+                h2.end();
+            }
+        }
+        Serial.printf("[net] heap=%u\n", ESP.getFreeHeap());
     } else if (cmd == "portal") {
         presenceCsiStop();
         displayStop();
@@ -2527,6 +2680,10 @@ static void pollSerial() {
 void setup() {
     Serial.begin(115200);
     delay(200);
+#if defined(CONFIG_BT_ENABLED)
+    // Free unused Classic BT controller memory even before BLE is first used.
+    esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT);
+#endif
     Serial.println();
     Serial.println("=== CYD-Existence ===");
 

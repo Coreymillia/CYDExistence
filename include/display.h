@@ -25,6 +25,7 @@ void displayBacklight(uint8_t level);   // 0..255
 // Release optional off-screen canvases to free heap for BLE-only memory
 // pressure (used by the PixelJoy proof of concept; reboot restores them).
 void displayReleaseCanvases();
+void displayAllocateCanvases();
 // Fast single-window RGB565 blit from a row-major RAM buffer.
 void displayBlitRGB565(int16_t x, int16_t y, const uint16_t* pixels,
                        int16_t w, int16_t h);
@@ -59,7 +60,10 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                              uint8_t modelSoftLimit,
                              const String& providerLabel,
                              bool deepseekKeySet,
-                             bool deepseekPeakSaver);
+                             bool deepseekPeakSaver,
+                             bool pjEnabled,
+                             const String& pjColorName,
+                             const String& pjSpeedName);
 void displayDrawEditor(const String& title, const String& value);
 const char* displayEditorKeyLabel(int idx);  // 0..15, row-major
 void displayDrawHistory(const String& text, const String& mood,

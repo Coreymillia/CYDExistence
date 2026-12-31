@@ -378,6 +378,8 @@ static uint8_t baseExpr = EX_NEUTRAL;
 static uint8_t activeEvent = EV_NONE;
 static uint32_t eventStart = 0, eventUntil = 0, nextEventAt = 0;
 
+static void ensureCanvasForMode(int mode);
+
 static void setLayout(int mode) {
     layoutMode = mode;
     if (mode == MODE_ROBOT || mode == MODE_CLOCK || mode == MODE_WEATHER) {
@@ -399,6 +401,7 @@ static void setLayout(int mode) {
         vpW = SCREEN_W;
         vpH = M2_TEXT_H;
         vpPad = M2_PAD;
+        ensureCanvasForMode(mode);
         vpCanvas = textCanvas;
         vpCanvasReady = canvasReady;
     } else if (mode == MODE_SCREEN) {
@@ -420,9 +423,12 @@ static void setLayout(int mode) {
         vpW = WIN_VIEW_W;
         vpH = WIN_VIEW_H;
         vpPad = 5;
+        ensureCanvasForMode(mode);
         vpCanvas = m5Canvas;
         vpCanvasReady = m5CanvasReady;
     } else {
+        if (mode == MODE_CALM) ensureCanvasForMode(mode);
+        if (mode != MODE_SCENE) sceneReleaseCanvas();
         vpCanvas = nullptr;
         vpCanvasReady = false;
         fontSize = 2;
@@ -582,6 +588,34 @@ static uint16_t textColorForMood(const String& mood) {
     return TEXT_PALETTE[textColorIdx < TEXT_COUNT ? textColorIdx : 0];
 }
 
+static void ensureCanvasForMode(int mode) {
+    if (mode == MODE_CALM) {
+        if (!mainCanvas) {
+            mainCanvas = new SafeCanvasMono(SCREEN_W, SCREEN_H - HEADER_H);
+            mainCanvasReady = mainCanvas && mainCanvas->begin();
+            if (!mainCanvasReady)
+                Serial.println("[display] main canvas allocation failed");
+        }
+    } else if (mode == MODE_ROBOT || mode == MODE_CLOCK ||
+               mode == MODE_WEATHER) {
+        if (!textCanvas) {
+            textCanvas = new SafeCanvasMono(SCREEN_W, M2_TEXT_H);
+            canvasReady = textCanvas && textCanvas->begin();
+            if (!canvasReady)
+                Serial.println("[display] text canvas allocation failed");
+        }
+    } else if (mode == MODE_SCREEN) {
+        if (!m5Canvas) {
+            m5Canvas = new SafeCanvasMono(WIN_VIEW_W, WIN_VIEW_H);
+            m5CanvasReady = m5Canvas && m5Canvas->begin();
+            if (!m5CanvasReady)
+                Serial.println("[display] window canvas allocation failed");
+        }
+    }
+}
+
+void displayAllocateCanvases() { ensureCanvasForMode(layoutMode); }
+
 void displayBegin(bool invert, bool colorSwap) {
     if (!gfx->begin()) {
         Serial.println("[display] gfx->begin() failed");
@@ -601,28 +635,6 @@ void displayBegin(bool invert, bool colorSwap) {
     ledcAttachPin(LED_G, LED_G_CH);
     ledcAttachPin(LED_B, LED_B_CH);
     displayLedOff();
-
-    textCanvas = new SafeCanvasMono(SCREEN_W, M2_TEXT_H);
-    if (textCanvas && textCanvas->begin()) {
-        canvasReady = true;
-    } else {
-        canvasReady = false;
-        Serial.println("[display] text canvas allocation failed");
-    }
-    m5Canvas = new SafeCanvasMono(WIN_VIEW_W, WIN_VIEW_H);
-    if (m5Canvas && m5Canvas->begin()) {
-        m5CanvasReady = true;
-    } else {
-        m5CanvasReady = false;
-        Serial.println("[display] window canvas allocation failed");
-    }
-    mainCanvas = new SafeCanvasMono(SCREEN_W, SCREEN_H - HEADER_H);
-    if (mainCanvas && mainCanvas->begin()) {
-        mainCanvasReady = true;
-    } else {
-        mainCanvasReady = false;
-        Serial.println("[display] main canvas allocation failed");
-    }
 
     gfx->fillScreen(bgColor);
     gfx->setTextSize(2);
@@ -894,7 +906,10 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                              uint8_t modelSoftLimit,
                              const String& providerLabel,
                              bool deepseekKeySet,
-                             bool deepseekPeakSaver) {
+                             bool deepseekPeakSaver,
+                             bool pjEnabled,
+                             const String& pjColorName,
+                             const String& pjSpeedName) {
     displayStop();
     gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
 
@@ -980,7 +995,7 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
         drawActionRow(SET_ROW_Y + 3 * SET_ROW_GAP, "SPARE/MODEL",
                       String((int)GROQ_MODEL_DAILY_LIMIT -
                              (int)modelSoftLimit));
-    } else {
+    } else if (page == 8) {
         drawAdjustRow(SET_ROW_Y + 0 * SET_ROW_GAP, "PROVIDER",
                       providerLabel, false);
         drawButtonBox(SET_ROW_X, SET_ROW_Y + 1 * SET_ROW_GAP, SET_ROW_W,
@@ -991,6 +1006,15 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                       String(deepseekKeySet ? "SET" : "NOT SET"));
         drawActionRow(SET_ROW_Y + 3 * SET_ROW_GAP, "DS MODEL",
                       String("FLASH 240T"));
+    } else {
+        drawButtonBox(SET_ROW_X, SET_ROW_Y + 0 * SET_ROW_GAP, SET_ROW_W,
+                      SET_ROW_H, "PIXELJOY",
+                      pjEnabled ? "ON" : "OFF", false, pjEnabled);
+        drawAdjustRow(SET_ROW_Y + 1 * SET_ROW_GAP, "PJ COLOR",
+                      pjColorName, false);
+        drawAdjustRow(SET_ROW_Y + 2 * SET_ROW_GAP, "PJ SPEED",
+                      pjSpeedName, false);
+        drawActionRow(SET_ROW_Y + 3 * SET_ROW_GAP, "PJ TEST", String(">"));
     }
     drawSettingsBottomBar();
 }

@@ -1,6 +1,7 @@
 #include "portal.h"
 #include "config.h"
 #include "display.h"
+#include "pixeljoy.h"
 #include "touch_sense.h"
 #include <WiFi.h>
 #include <WebServer.h>
@@ -189,6 +190,33 @@ static String pageForm(const Settings& cur) {
     h += String("<label class='chk'><input type='checkbox' name='dssave' ") +
          (cur.deepseekPeakSaver ? "checked" : "") +
          "> DeepSeek peak saver (use Groq during 01-04 and 06-10 UTC weekdays)</label>";
+    // ---- PixelJoy BLE LED panel ----
+    h += String("<label class='chk'><input type='checkbox' name='pjen' ") +
+         (cur.pjEnabled ? "checked" : "") +
+         "> Enable PixelJoy BLE LED mirror (latest thought/chat)</label>";
+    h += "<label>PixelJoy BLE address (aa:bb:cc:dd:ee:ff)</label>"
+         "<input type='text' name='pjaddr' maxlength='17' value='" +
+         htmlEscape(cur.pjAddress) + "' placeholder='aa:bb:cc:dd:ee:ff'>";
+    h += "<label>PixelJoy model PID</label>"
+         "<input type='text' name='pjmdl' maxlength='4' value='" +
+         htmlEscape(cur.pjModel) + "' placeholder='P0AD'>";
+    h += "<label>PixelJoy color</label><select name='pjcol'>";
+    for (uint8_t i = 0; i < pixelJoyColorCount(); i++) {
+        h += String("<option value='") + String(i) + "'" +
+             (cur.pjColor == i ? " selected" : "") + ">" +
+             String(pixelJoyColorName(i)) + "</option>";
+    }
+    h += "</select>";
+    h += "<label>PixelJoy scroll speed</label><select name='pjspd'>";
+    for (uint8_t i = 0; i < 3; i++) {
+        h += String("<option value='") + String(i) + "'" +
+             (cur.pjSpeed == i ? " selected" : "") + ">" +
+             String(pixelJoySpeedName(i)) + "</option>";
+    }
+    h += "</select>";
+    h += "<div class='hint'>Live mirror briefly turns WiFi off, connects BLE, "
+         "sends the newest thought or chat reply, then restores WiFi. Disabled "
+         "during sleep. Run serial pjtest once to discover/save a panel.</div>";
     h += "<label>DeepSeek API key (optional paid provider)</label>"
          "<input type='password' name='dskey' maxlength='160' value='" +
          htmlEscape(cur.deepseekKey) + "'>"
@@ -301,6 +329,14 @@ static Settings settingsFromForm(const Settings& base, bool forceDemo) {
         s.provider = (uint8_t)constrain(server.arg("provider").toInt(), 0,
                                         PROVIDER_COUNT - 1);
     }
+    if (server.hasArg("pjaddr")) s.pjAddress = server.arg("pjaddr");
+    if (server.hasArg("pjmdl")) s.pjModel = server.arg("pjmdl");
+    if (server.hasArg("pjcol")) {
+        s.pjColor = (uint8_t)constrain(server.arg("pjcol").toInt(), 0, 7);
+    }
+    if (server.hasArg("pjspd")) {
+        s.pjSpeed = (uint8_t)constrain(server.arg("pjspd").toInt(), 0, 2);
+    }
     if (server.hasArg("wake")) s.wakeTime = server.arg("wake");
     if (server.hasArg("sleep")) s.sleepTime = server.arg("sleep");
     if (server.hasArg("tz")) s.tz = server.arg("tz");
@@ -335,6 +371,7 @@ static Settings settingsFromForm(const Settings& base, bool forceDemo) {
     s.clockChime = server.hasArg("chime");
     s.pauseGroq = server.hasArg("pausegroq");
     s.deepseekPeakSaver = server.hasArg("dssave");
+    s.pjEnabled = server.hasArg("pjen");
     s.demoMode = forceDemo ? true : server.hasArg("demo");
     s.invertDisplay = server.hasArg("invert");
     s.colorSwap = server.hasArg("rgbswap");
@@ -342,6 +379,9 @@ static Settings settingsFromForm(const Settings& base, bool forceDemo) {
     s.wifiSsid.trim();
     s.groqKey.trim();
     s.deepseekKey.trim();
+    s.pjAddress.trim();
+    s.pjModel.trim();
+    s.pjModel.toUpperCase();
     s.tz.trim();
     if (parseHHMM(s.wakeTime, -1) < 0) s.wakeTime = DEF_WAKE;
     if (parseHHMM(s.sleepTime, -1) < 0) s.sleepTime = DEF_SLEEP;

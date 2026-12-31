@@ -10,6 +10,26 @@ Built for the classic **ESP32-2432S028R CYD** (ESP32-WROOM, 4MB flash, no
 PSRAM) with the ILI9341 320×240 panel — the same board/pinout as the working
 `Cosmic-AP-CYD-WiFi-Scanner-Picture-Frame-SD-Transfer-main` project.
 
+## Gallery
+
+**Mode 6 — Window at Night (Mote scene)**
+
+![CYD-Existence Mode 6 Mote window scene](images/IMG_20261230_182824937_HDR.jpg)
+
+![CYD-Existence Mode 6 Mote scene, second thought](images/IMG_20261230_182831300_HDR.jpg)
+
+The Mode 6 room/window scene shows Mote, the tiled window sky, speech bubble,
+and the next-thought footer. The header shows the selected Groq model's
+per-model counter (`20B 71/100` in this photo).
+
+**PixelJoy BLE LED matrix example**
+
+![PixelJoy BLE LED matrix panel example from DaliCam](images/IMG_20261230_161918043.jpg)
+
+This is the PixelJoy BLE LED matrix panel used for the Stage-3 mirror, shown
+here with the other project's CardputerZero/DaliCam setup and a different
+font. CYD-Existence uses its built-in 5x7 font for the same panel.
+
 ## Build & flash
 
 ```bash
@@ -98,7 +118,7 @@ The top bar is always present during normal operation:
 - **Refresh icon** (circular arrow in the gap after the mode label) replays
   the latest generated thought from the top and resets playback to start over
   from newest history entry (history index 0).
-- Centre shows a compact **M1**…**M8** mode tag, or **S1/9**…**S9/9** in
+- Centre shows a compact **M1**…**M8** mode tag, or **S1/10**…**S10/10** in
   settings.
 - **Request counter** right of centre shows the **selected model's** observed
   usage over its own limit, labelled with a short model tag (`20B 19/100`,
@@ -460,43 +480,43 @@ thought in the new mode; the next scheduled thought follows the same rhythm.
 
 ### On-device settings (header gear)
 
-Nine pages, with a split **BACK | NEXT** bar at the bottom:
+Ten pages, with a split **BACK | NEXT** bar at the bottom:
 
-**Page 1 / 9**
+**Page 1 / 10**
 1. **INVERT DISPLAY** — ON/OFF (panel polarity)
 2. **COLOR SWAP** — ON/OFF (RGB↔BGR colour order fix)
 3. **DEMO MODE** — ON/OFF (offline mock thoughts)
 4. **OPEN AP SETTINGS** — starts the setup AP at any time; all web fields are
    available, and saving restarts back into normal operation
 
-**Page 2 / 9**
+**Page 2 / 10**
 1. **WAKE TIME** — `<` / `>` adjust by 30 minutes
 2. **SLEEP TIME** — `<` / `>` adjust by 30 minutes
 3. **BG COLOR** — cycles BLACK / MIDNIGHT / FOREST / PLUM / CHARCOAL / DEEP TEAL
 4. **TEXT COLOR** — cycles MOOD (auto by mood) / WHITE / CYAN / GREEN / AMBER /
    VIOLET / ROSE / RED
 
-**Page 3 / 9**
+**Page 3 / 10**
 1. **LATITUDE** — opens a numeric keypad editor
 2. **LONGITUDE** — opens a numeric keypad editor
 3. **REQUESTS/DAY** — `<` / `>` adjust by 5 (1–300)
 4. **REFRESH WEATHER** — forces an NWS alert + forecast refetch
 
-**Page 4 / 9**
+**Page 4 / 10**
 1. **TYPEWRITER** — ON/OFF (typing animation in both modes)
 2. **SUBTLE EFFECTS** — ON/OFF (Mode 1 idle highlight/pulse/scanline + Mode 2 glitch event)
 3. **SCROLL SPEED** — `<` / `>` cycles SLOW (10 px/s) / NORMAL (16 px/s) /
    FAST (26 px/s) for typewriter-off overflow scrolling in Modes 2–4
 4. **HISTORY LOG** — opens the saved message viewer
 
-**Page 5 / 9**
+**Page 5 / 10**
 1. **TIMEZONE** — `<` / `>` cycles EASTERN / CENTRAL / MOUNTAIN / ARIZONA /
    PACIFIC / ALASKA / HAWAII / UTC
 2. **24-HOUR CLOCK** — ON/OFF
 3. **CLOCK SECONDS** — ON/OFF
 4. **SHOW UTC CLOCK** — ON/OFF
 
-**Page 6 / 9**
+**Page 6 / 10**
 1. **SLEEP SCREEN** — `<` / `>` cycles **CANNED** (typed sleep thoughts),
    **VISUAL** (calm savers below the header), or **MIX** (alternating savers
    and occasional canned thoughts; default).
@@ -518,7 +538,7 @@ Nine pages, with a split **BACK | NEXT** bar at the bottom:
    asleep, playback is suspended so sleep screensavers keep their normal
    behavior.
 
-**Page 7 / 9**
+**Page 7 / 10**
 1. **CLEAR CONVERSATION** — clears the persistent chat history and open
    conversation thread (generated thought history and playback are kept).
    Also available as serial `clearchat`.
@@ -534,7 +554,7 @@ Nine pages, with a split **BACK | NEXT** bar at the bottom:
    logging completely; ON attempts an immediate mount. Can be toggled anytime
    as a safety switch if a card is absent or unreliable.
 
-**Page 8 / 9**
+**Page 8 / 10**
 1. **MODEL** — `<` / `>` selects the preferred Groq model, cycling
    **GPT-OSS-20B / GPT-OSS-120B / QWEN3.8-27B**. Each request starts with the
    preferred model; if it reaches the per-model switch cap or returns HTTP 429,
@@ -549,7 +569,7 @@ Nine pages, with a split **BACK | NEXT** bar at the bottom:
 4. **SPARE/MODEL** — read-only display of the headroom left by SWITCH AT at the
    standard 100/model free limit (default `10`).
 
-**Page 9 / 9**
+**Page 9 / 10**
 1. **PROVIDER** — `<` / `>` switches between **GROQ** and **DEEPSEEK**.
    Groq uses the preferred model/switch-at/failover behavior on Page 8. DeepSeek
    uses the paid key saved from the setup AP and `deepseek-flash` only.
@@ -562,6 +582,17 @@ Nine pages, with a split **BACK | NEXT** bar at the bottom:
    AP so the DeepSeek key can be entered/saved.
 4. **DS MODEL** — read-only `FLASH 240T` (`deepseek-flash`, non-thinking,
    240-token completion cap).
+
+**Page 10 / 10**
+1. **PIXELJOY** — ON/OFF live mirror enable (default OFF). When ON, new
+   generated thoughts and Groq chat replies are mirrored to the saved PixelJoy
+   BLE panel; history playback is never mirrored and mirroring is skipped while
+   asleep.
+2. **PJ COLOR** — `<` / `>` cycles WHITE / RED / GREEN / BLUE / CYAN / YELLOW /
+   ORANGE / PURPLE.
+3. **PJ SPEED** — `<` / `>` cycles SLOW (12) / NORMAL (25) / FAST (50, default).
+4. **PJ TEST** — sends `MOTE TEST` right now using the saved panel (or scans if
+   none is saved).
 
 **BACK** goes to the previous page, or closes settings from page 1. **NEXT**
 cycles pages. The keypad has 0–9, `.`, `-`, DEL, CLR, CANCEL, OK; it validates
@@ -762,23 +793,41 @@ best-effort and still shown.
   your screen N times." Header/settings/editor taps are UI only. A 3-second hold
   opens the setup portal.
 
-## PixelJoy BLE LED panel (Stage-2 POC)
+## PixelJoy BLE LED panel
 
-A serial-triggered BLE proof of concept is included in `src/pixeljoy.cpp`.
-It scans for PixelJoy `P0xx` advertisements, negotiates MTU 512, completes the
-CCHIP handshake, reads panel properties, uploads a short 1-bpp glyph text file
-(5x7 built-in font) in a single `SEND_FILE` frame, and sends the `SHOW_TEXT`
-marquee command. Verified live against a `P0AD_2207` 96x16 panel.
+`src/pixeljoy.cpp` mirrors the latest generated message to a PixelJoy `P0xx`
+BLE LED panel (verified against a `P0AD_2207` 96x16 panel). It scans or
+direct-connects using a saved BLE address + model PID, negotiates MTU 512,
+completes the CCHIP handshake, reads properties, rasterizes 5x7 glyphs into
+1-bpp text files, uploads via single-frame or multi-packet A2 flow-controlled
+frames with ACKs, splits long messages into panel-sized chunks (99 glyphs plus
+a trailing spacer on non-600 panels, 599 on 600-capable panels), sends
+`SHOW_TEXT` marquee commands with the selected color/speed, and waits the
+estimated scroll duration between chunks.
 
+Live mirroring behavior:
+- Mirrors a new thought and a Groq chat reply only; history playback is not
+  mirrored.
+- Skipped while asleep and when PIXELJOY is OFF.
+- Before each BLE send, off-screen display canvases are freed and WiFi is
+  switched off; after the send WiFi is re-enabled/reconnected and the canvases
+  are reallocated. Display stays visually frozen during the brief BLE window.
+- Uses **NimBLE-Arduino** (lower RAM/flash than Bluedroid) with Classic BT
+  memory released at boot, lazy per-mode display canvases (freeing the scene
+  canvas when leaving Mode 6) so TLS has enough contiguous heap, and a clean
+  BLE stop after each send (heap restored; repeat init tested).
+- WiFi restore uses `disconnect(false)` + `mode(WIFI_OFF)`, then waits up to
+  8 s for reconnect/DHCP and logs the restored IP/DNS before continuing. This
+  fixed a post-send state where WiFi showed connected but DNS/HTTPS failed.
+- Panel address/model/color/speed/enable can be set in the setup AP form, and
+  Page 10 provides enable/color/speed/test. `pjtest` auto-saves a discovered
+  panel's address and PID.
+
+Serial commands:
 - `pjscan` — scan and log nearby PixelJoy panels.
-- `pjtest [text]` — scan/connect/send text (default `MOTE TEST`). The POC is
-  limited to text that fits one 247-byte SEND_FILE frame (~11 chars on a 16px
-  panel); multi-packet chunking, settings, live thought mirroring, WiFi-off
-  during BLE, and automatic reconnect are planned for Stage 3.
-- BLE-only init releases Classic BT memory; before BLE starts, the optional
-  off-screen canvases are freed to make room on the heap. While the BLE stack
-  is active, automatic Groq/weather requests are paused (TLS memory); reboot
-  restores normal operation.
+- `pjtest [text]` — send test text via the mirror path (default `MOTE TEST`);
+  scans and saves the panel if no address/model is stored yet.
+- `pjson` / `pjoff` — enable/disable live mirroring from serial.
 
 ## Optional SD card life log (Phase 3)
 The CYD's SD slot is optional and mounted on its own **HSPI bus** (CS 5, SCK
@@ -824,8 +873,9 @@ with gaps accepted.
 | `clearhist` | clear the saved generated-thought history |
 | `clearchat` | clear chat history and the open conversation thread |
 | `triviareset` | clear trivia score, streak, and saved question |
-| `pjscan` | Stage-2 PixelJoy BLE proof of concept: scan for P0xx LED panels |
-| `pjtest [text]` | Stage-2 POC: connect to first PixelJoy panel and send short text (default `MOTE TEST`) |
+| `pjscan` | scan and log nearby PixelJoy P0xx LED panels |
+| `pjtest [text]` | connect and send test text to PixelJoy (default `MOTE TEST`); saves discovered address/model |
+| `pjson` / `pjoff` | enable / disable live PixelJoy mirroring |
 | `reboot` | restart |
 
 ## WiFi CSI presence sensing

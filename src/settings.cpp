@@ -45,6 +45,11 @@ Settings loadSettings() {
     s.sdEnabled = p.getBool("sd", true);
     s.model = p.getUChar("mdl", 0);
     s.modelSoftLimit = p.getUChar("mcap", DEF_MODEL_SOFT_LIMIT);
+    s.pjEnabled = p.getBool("pjen", false);
+    s.pjAddress = p.getString("pjaddr", "");
+    s.pjModel = p.getString("pjmdl", "");
+    s.pjColor = p.getUChar("pjcol", 0);
+    s.pjSpeed = p.getUChar("pjspd", 2);
     s.latitude = p.getString("lat", "");
     s.longitude = p.getString("lon", "");
     p.end();
@@ -62,6 +67,11 @@ Settings loadSettings() {
     if (s.modelSoftLimit < MIN_MODEL_SOFT_LIMIT ||
         s.modelSoftLimit > MAX_MODEL_SOFT_LIMIT)
         s.modelSoftLimit = DEF_MODEL_SOFT_LIMIT;
+    if (s.pjColor > 7) s.pjColor = 0;
+    if (s.pjSpeed > 2) s.pjSpeed = 2;
+    s.pjAddress.trim();
+    s.pjModel.trim();
+    s.pjModel.toUpperCase();
     bool budgetMigrated = false;
     if (budgetRev < 2) {
         // Version 1 raised the software cap from 75 to 100 (one model).
@@ -119,6 +129,11 @@ void saveSettings(const Settings& s) {
     p.putBool("sd", s.sdEnabled);
     p.putUChar("mdl", s.model);
     p.putUChar("mcap", s.modelSoftLimit);
+    p.putBool("pjen", s.pjEnabled);
+    p.putString("pjaddr", s.pjAddress);
+    p.putString("pjmdl", s.pjModel);
+    p.putUChar("pjcol", s.pjColor);
+    p.putUChar("pjspd", s.pjSpeed);
     p.putString("lat", s.latitude);
     p.putString("lon", s.longitude);
     p.end();

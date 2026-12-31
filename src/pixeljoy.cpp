@@ -1,15 +1,12 @@
-// Stage-2 PixelJoy BLE proof of concept.
+// PixelJoy BLE LED panel support (Stage 3).
 // Ported subset of the PixelJoy protocol from DaliCam's scripts/pixeljoy.
-// Supports single-frame text uploads (short POC messages) to P0xx panels.
 
 #include "pixeljoy.h"
-#include <BLEDevice.h>
-#include <esp_bt.h>
-#include <esp_bt_main.h>
-#include <BLEScan.h>
-#include <BLEClient.h>
-#include <BLERemoteService.h>
-#include <BLERemoteCharacteristic.h>
+#include <NimBLEDevice.h>
+#include <NimBLEScan.h>
+#include <NimBLEClient.h>
+#include <NimBLERemoteService.h>
+#include <NimBLERemoteCharacteristic.h>
 #include <vector>
 #include <string.h>
 
@@ -17,6 +14,9 @@ namespace {
 
 const uint8_t HEAD_APP = 0xA0;
 const uint8_t HEAD_DEV = 0xA1;
+const uint8_t HEAD_MULTI = 0xA2;
+const uint8_t HEAD_MULTI_ACK = 0xA3;
+const uint8_t HEAD_MULTI_ACK_V2 = 0xA4;
 const uint8_t HEAD_GET_TIME = 0xA9;
 const uint8_t HEAD_SEND_TIME = 0xAA;
 
@@ -25,6 +25,9 @@ const uint8_t CMD_HANDSHAKE_2 = 0x01;
 const uint8_t CMD_SEND_FILE = 0x07;
 const uint8_t CMD_SHOW_TEXT = 0x0A;
 const uint8_t CMD_READ_PROPERTY = 0x10;
+
+const size_t SINGLE_PACK_MAX = 247;
+const size_t MULTI_HEADER_OVERHEAD = 11;
 
 struct BleRawMsg {
     uint16_t len;
@@ -39,8 +42,8 @@ portMUX_TYPE s_msgMux = portMUX_INITIALIZER_UNLOCKED;
 volatile bool s_timeRequested = false;
 
 bool s_bleStarted = false;
-BLEClient* s_client = nullptr;
-BLERemoteCharacteristic* s_writeChar = nullptr;
+NimBLEClient* s_client = nullptr;
+NimBLERemoteCharacteristic* s_writeChar = nullptr;
 bool s_writeNoResponse = true;
 
 void pushMsg(const uint8_t* data, size_t len) {
@@ -67,7 +70,7 @@ bool popMsg(BleRawMsg& out) {
     return got;
 }
 
-void onNotify(BLERemoteCharacteristic* c, uint8_t* data, size_t len,
+void onNotify(NimBLERemoteCharacteristic* c, uint8_t* data, size_t len,
               bool isNotify) {
     (void)c;
     (void)isNotify;
@@ -92,6 +95,10 @@ void appendLE16(std::vector<uint8_t>& v, uint16_t x) {
     v.push_back((uint8_t)(x >> 8));
 }
 
+void appendLE32(std::vector<uint8_t>& v, uint32_t x) {
+    for (int i = 0; i < 4; i++) v.push_back((uint8_t)(x >> (8 * i)));
+}
+
 std::vector<uint8_t> makeFrame(uint8_t cmd, const uint8_t* payload,
                                size_t plen, uint8_t head = HEAD_APP) {
     std::vector<uint8_t> f;
@@ -108,42 +115,33 @@ std::vector<uint8_t> makeFrame(uint8_t cmd, const uint8_t* payload,
 
 bool ensureBle() {
     if (s_bleStarted) return true;
-    Serial.printf("[pj] initializing BLE stack (heap %u)...\n",
+    Serial.printf("[pj] initializing NimBLE stack (heap %u)...\n",
                   ESP.getFreeHeap());
-    // The Arduino core's default config enables Classic BT + BLE (BTDM),
-    // which needs more RAM than remains after WiFi/display/SD. Release the
-    // unused Classic BT memory and bring up the controller in BLE-only mode
-    // before BLEDevice::init() (which detects the already-enabled stack).
-    esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT);
-    esp_bt_controller_config_t cfg = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
-    cfg.mode = ESP_BT_MODE_BLE;
-    cfg.ble_max_conn = 1;
-    esp_err_t err = esp_bt_controller_init(&cfg);
-    Serial.printf("[pj] bt ctrl init: %d (heap %u)\n", (int)err,
-                  ESP.getFreeHeap());
-    if (err == ESP_OK)
-        err = esp_bt_controller_enable(ESP_BT_MODE_BLE);
-    Serial.printf("[pj] bt ctrl enable BLE: %d (heap %u)\n", (int)err,
-                  ESP.getFreeHeap());
-    if (err == ESP_OK) err = esp_bluedroid_init();
-    if (err == ESP_OK) err = esp_bluedroid_enable();
-    if (err != ESP_OK) {
-        Serial.printf("[pj] BLE-only init failed at step err=%d\n", (int)err);
-        return false;
-    }
-    BLEDevice::init("CYD-Existence");
-    BLEDevice::setMTU(512);
+    NimBLEDevice::init("CYD-Existence");
+    NimBLEDevice::setMTU(512);
     s_bleStarted = true;
-    Serial.printf("[pj] BLE init done (heap %u)\n", ESP.getFreeHeap());
+    Serial.printf("[pj] NimBLE init done (heap %u)\n", ESP.getFreeHeap());
     delay(100);
     return true;
 }
+void disconnectAndCleanup();
 
-BLEUUID uuidFromShort(uint16_t id) {
+void stopBle() {
+    disconnectAndCleanup();
+    if (s_bleStarted) {
+        NimBLEDevice::deinit(false);
+        s_bleStarted = false;
+        Serial.printf("[pj] BLE stopped (heap %u)\n", ESP.getFreeHeap());
+    }
+}
+
+bool pixelJoyBleActiveImpl() { return s_bleStarted; }
+
+NimBLEUUID uuidFromShort(uint16_t id) {
     char buf[40];
     snprintf(buf, sizeof(buf), "0000%04x-0000-1000-8000-00805f9b34fb",
              (unsigned)id);
-    return BLEUUID(buf);
+    return NimBLEUUID(buf);
 }
 
 void modelSize(const String& pid, int& w, int& h) {
@@ -158,7 +156,7 @@ void modelSize(const String& pid, int& w, int& h) {
         h = 20;
     } else {
         w = 96;
-        h = 16;  // P0AD and most P0xx panels
+        h = 16;
     }
 }
 
@@ -179,27 +177,26 @@ bool isPixelJoyName(const String& name, String& pid) {
     return true;
 }
 
-// Captured scan target.
 bool s_found = false;
 String s_foundName;
 String s_foundPid;
+String s_foundAddrStr;
 uint8_t s_foundAddr[6] = {};
-esp_ble_addr_type_t s_foundAddrType = BLE_ADDR_TYPE_PUBLIC;
+uint8_t s_foundAddrType = BLE_ADDR_PUBLIC;
 int s_foundRssi = -999;
 
 bool scanForPanel(bool scanOnly) {
-    ensureBle();
     s_found = false;
-    BLEScan* scan = BLEDevice::getScan();
+    NimBLEScan* scan = NimBLEDevice::getScan();
     scan->setActiveScan(true);
     scan->setInterval(100);
     scan->setWindow(99);
     Serial.println("[pj] BLE scanning 5s...");
-    BLEScanResults results = scan->start(5, false);
+    NimBLEScanResults results = scan->start(5, false);
     int total = results.getCount();
     int matched = 0;
     for (int i = 0; i < total; i++) {
-        BLEAdvertisedDevice dev = results.getDevice(i);
+        NimBLEAdvertisedDevice dev = results.getDevice(i);
         String name = String(dev.getName().c_str());
         String pid;
         if (!isPixelJoyName(name, pid)) continue;
@@ -211,20 +208,19 @@ bool scanForPanel(bool scanOnly) {
             s_found = true;
             s_foundName = name;
             s_foundPid = pid;
+            s_foundAddrStr = String(addr.c_str());
             s_foundRssi = dev.getRSSI();
             s_foundAddrType = dev.getAddressType();
-            esp_bd_addr_t* native = dev.getAddress().getNative();
-            if (native) memcpy(s_foundAddr, *native, 6);
+            const uint8_t* native = dev.getAddress().getNative();
+            if (native) memcpy(s_foundAddr, native, 6);
         }
     }
-    scan->clearResults();
     if (matched == 0) {
         Serial.printf("[pj] no PixelJoy P0xx found in %d advertisements\n",
                       total);
-        // Print a few names to help diagnose naming/advertising quirks.
         int shown = 0;
         for (int i = 0; i < total && shown < 8; i++) {
-            BLEAdvertisedDevice dev = results.getDevice(i);
+            NimBLEAdvertisedDevice dev = results.getDevice(i);
             String name = String(dev.getName().c_str());
             if (name.length() == 0) continue;
             Serial.printf("[pj] nearby: %s  %s\n", name.c_str(),
@@ -234,12 +230,11 @@ bool scanForPanel(bool scanOnly) {
     } else {
         Serial.printf("[pj] %d PixelJoy panel(s) found\n", matched);
     }
+    scan->clearResults();
     return matched > 0;
 }
 
-void serviceTimeRequest() {
-    if (!s_timeRequested) return;
-    s_timeRequested = false;
+void writeTimeReply() {
     uint64_t ms = (uint64_t)time(nullptr) * 1000ULL;
     if (ms == 0) ms = (uint64_t)millis();
     uint8_t payload[8];
@@ -256,6 +251,12 @@ void serviceTimeRequest() {
             s_writeChar->writeValue(&f[i], n, !s_writeNoResponse);
         }
     }
+}
+
+void serviceTimeRequest() {
+    if (!s_timeRequested) return;
+    s_timeRequested = false;
+    writeTimeReply();
 }
 
 bool writeRaw(const std::vector<uint8_t>& data) {
@@ -305,6 +306,30 @@ bool waitReply(uint8_t wantCmd, std::vector<uint8_t>& payload,
     return false;
 }
 
+// Returns true on A3/A4 ack; resendFrom 1-based if device requested resend.
+bool waitMultiAck(uint16_t& resendFrom, uint32_t timeoutMs) {
+    resendFrom = 0;
+    uint32_t start = millis();
+    while (millis() - start < timeoutMs) {
+        serviceTimeRequest();
+        BleRawMsg msg;
+        if (popMsg(msg)) {
+            if (msg.data[0] == HEAD_MULTI_ACK) return true;
+            if (msg.data[0] == HEAD_MULTI_ACK_V2) {
+                if (msg.len >= 12 && msg.data[9] == 1) {
+                    uint16_t idx = (uint16_t)(msg.data[10] |
+                                              (msg.data[11] << 8));
+                    if (idx > 0) resendFrom = idx;
+                }
+                return true;
+            }
+            if (msg.data[0] == HEAD_GET_TIME) s_timeRequested = true;
+        }
+        delay(10);
+    }
+    return false;
+}
+
 bool doHandshake() {
     const uint8_t magic[5] = {'C', 'C', 'H', 'I', 'P'};
     std::vector<uint8_t> p1 = makeFrame(CMD_HANDSHAKE_1, magic, 5);
@@ -344,6 +369,7 @@ struct PjProps {
     bool valid = false;
     bool support600 = false;
     bool supportPackV2 = false;
+    bool supportNoRespA4 = false;
     uint8_t packV2Num = 1;
 };
 
@@ -365,11 +391,13 @@ PjProps readProperties() {
     uint8_t f1 = r[8];
     pr.valid = true;
     pr.supportPackV2 = (f1 & 0x04) != 0;
+    pr.supportNoRespA4 = (f1 & 0x20) != 0;
     pr.support600 = (f1 & 0x80) != 0;
     pr.packV2Num = r[9] ? r[9] : 1;
-    Serial.printf("[pj] support600Txt=%s packV2=%s packNum=%u\n",
+    Serial.printf("[pj] support600Txt=%s packV2=%s noRespA4=%s packNum=%u\n",
                   pr.support600 ? "yes" : "no",
                   pr.supportPackV2 ? "yes" : "no",
+                  pr.supportNoRespA4 ? "yes" : "no",
                   (unsigned)pr.packV2Num);
     return pr;
 }
@@ -481,10 +509,46 @@ void appendGlyph(std::vector<uint8_t>& out, char c, int panelH,
     }
 }
 
+
+std::vector<std::vector<uint8_t>> multiPackets(
+    uint8_t cmd, const std::vector<uint8_t>& data, size_t split) {
+    std::vector<std::vector<uint8_t>> out;
+    std::vector<uint8_t> stream;
+    stream.reserve(data.size() + 5);
+    stream.push_back(cmd);
+    appendLE32(stream, (uint32_t)data.size());
+    stream.insert(stream.end(), data.begin(), data.end());
+    size_t chunk = split > MULTI_HEADER_OVERHEAD
+                       ? split - MULTI_HEADER_OVERHEAD
+                       : 1;
+    size_t total = (stream.size() + chunk - 1) / chunk;
+    if (total > 65535) total = 65535;
+    uint16_t session = (uint16_t)(esp_random() % 500);
+    for (size_t i = 0; i < total; i++) {
+        size_t off = i * chunk;
+        size_t plen = stream.size() - off;
+        if (plen > chunk) plen = chunk;
+        const uint8_t* part = stream.data() + off;
+        std::vector<uint8_t> pkt;
+        pkt.reserve(9 + plen + 2);
+        pkt.push_back(HEAD_MULTI);
+        appendLE16(pkt, session);
+        appendLE16(pkt, (uint16_t)total);
+        appendLE16(pkt, (uint16_t)(i + 1));
+        appendLE16(pkt, (uint16_t)plen);
+        pkt.insert(pkt.end(), part, part + plen);
+        uint16_t crc = crc16Modbus(part, plen);
+        appendLE16(pkt, crc);
+        out.push_back(pkt);
+    }
+    return out;
+}
+
 std::vector<uint8_t> buildShowTextPayload(const String& fileName,
-                                          int nChars, bool support600) {
+                                          int nChars, bool support600,
+                                          uint8_t r, uint8_t g, uint8_t b,
+                                          int speed) {
     std::vector<uint8_t> p;
-    // color run tag 0x02: white text for all chars
     size_t runLen = support600 ? 7 : 5;
     p.push_back(0x02);
     appendLE16(p, (uint16_t)runLen);
@@ -495,18 +559,15 @@ std::vector<uint8_t> buildShowTextPayload(const String& fileName,
         p.push_back(0);
         p.push_back((uint8_t)(nChars > 0 ? nChars - 1 : 0));
     }
-    p.push_back(0xFF);
-    p.push_back(0xFF);
-    p.push_back(0xFF);
-    // fixed style tags: rotate, spacing, font_mode=1(marquee), speed=25,
-    // moving_spacing, border_type, border_effect, border_speed
-    const uint8_t vals[8] = {0, 1, 1, 25, 0, 0, 0, 0};
+    p.push_back(r);
+    p.push_back(g);
+    p.push_back(b);
+    const uint8_t vals[8] = {0, 1, 1, (uint8_t)speed, 0, 0, 0, 0};
     for (int i = 0; i < 8; i++) {
         p.push_back((uint8_t)(0x03 + i));
         p.push_back(1);
         p.push_back(vals[i]);
     }
-    // file name tag 0x0B
     p.push_back(0x0B);
     p.push_back((uint8_t)fileName.length());
     for (unsigned i = 0; i < fileName.length(); i++)
@@ -514,150 +575,338 @@ std::vector<uint8_t> buildShowTextPayload(const String& fileName,
     return p;
 }
 
+bool uploadFile(const String& fileName, const std::vector<uint8_t>& fileData,
+                const PjProps& props, uint16_t mtu) {
+    std::vector<uint8_t> payload;
+    payload.reserve(1 + fileName.length() + fileData.size());
+    payload.push_back((uint8_t)fileName.length());
+    for (unsigned i = 0; i < fileName.length(); i++)
+        payload.push_back((uint8_t)fileName.charAt(i));
+    payload.insert(payload.end(), fileData.begin(), fileData.end());
+
+    size_t writeSplit = mtu > 3 ? (size_t)(mtu - 3) : 20;
+    if (writeSplit > 509) writeSplit = 509;
+    if (writeSplit < 20) writeSplit = 20;
+    size_t singleMax = writeSplit < SINGLE_PACK_MAX ? writeSplit : SINGLE_PACK_MAX;
+    if (payload.size() <= singleMax) {
+        std::vector<uint8_t> f =
+            makeFrame(CMD_SEND_FILE, payload.data(), payload.size());
+        if (f.empty() || !writeRaw(f)) return false;
+    } else {
+        std::vector<std::vector<uint8_t>> frames =
+            multiPackets(CMD_SEND_FILE, payload, writeSplit);
+        int groupN = props.supportPackV2 ? (int)props.packV2Num : 1;
+        if (groupN < 1) groupN = 1;
+        bool noWait = props.supportNoRespA4;
+        size_t i = 0;
+        while (i < frames.size()) {
+            size_t groupEnd = i + (size_t)groupN;
+            if (groupEnd > frames.size()) groupEnd = frames.size();
+            for (size_t j = i; j < groupEnd; j++) {
+                if (!writeRaw(frames[j])) return false;
+            }
+            i = groupEnd;
+            if (i >= frames.size()) break;  // final A1 07 reply expected
+            if (noWait) {
+                delay(20);
+                continue;
+            }
+            uint16_t resend = 0;
+            if (!waitMultiAck(resend, 10000)) {
+                Serial.println("[pj] multi upload ack timeout");
+                return false;
+            }
+            if (resend > 0) {
+                Serial.printf("[pj] panel requested resend from packet %u\n",
+                              (unsigned)resend);
+                i = resend > 0 ? (size_t)(resend - 1) : i;
+            }
+        }
+        Serial.printf("[pj] uploaded %u bytes in %u multi packets\n",
+                      (unsigned)payload.size(), (unsigned)frames.size());
+    }
+    std::vector<uint8_t> reply;
+    if (!waitReply(CMD_SEND_FILE, reply, 15000)) {
+        Serial.println("[pj] upload reply timeout");
+        return false;
+    }
+    bool ok = reply.size() > 0 && reply[0] == 1;
+    if (!ok) Serial.println("[pj] upload reply FAILED");
+    return ok;
+}
+
+String normalizeText(const String& in) {
+    String out;
+    bool lastSpace = true;
+    for (unsigned i = 0; i < in.length(); i++) {
+        char c = in.charAt(i);
+        if (c == '\r' || c == '\n' || c == '\t' || c == ' ') {
+            if (!lastSpace) {
+                out += ' ';
+                lastSpace = true;
+            }
+        } else {
+            out += c;
+            lastSpace = false;
+        }
+    }
+    out.trim();
+    return out;
+}
+
+std::vector<String> splitTextChunks(const String& text, int limit) {
+    std::vector<String> chunks;
+    String remaining = normalizeText(text);
+    if (remaining.length() == 0) return chunks;
+    if (limit < 1) limit = 1;
+    while ((int)remaining.length() > limit) {
+        String window = remaining.substring(0, limit);
+        int cut = -1;
+        const char punct[] = {'.', '!', '?', ';', ','};
+        for (char pc : punct) {
+            int pos = window.lastIndexOf(pc);
+            if (pos >= limit / 2) cut = max(cut, pos + 1);
+        }
+        if (cut < 0) {
+            int sp = window.lastIndexOf(' ');
+            if (sp >= limit / 2) cut = sp;
+        }
+        if (cut <= 0) cut = limit;
+        String chunk = remaining.substring(0, cut);
+        chunk.trim();
+        if (chunk.length() == 0) {
+            chunk = window;
+            chunk.trim();
+            cut = chunk.length();
+        }
+        if (chunk.length()) chunks.push_back(chunk);
+        remaining = remaining.substring(cut);
+        remaining.trim();
+    }
+    if (remaining.length()) chunks.push_back(remaining);
+    return chunks;
+}
+
+void colorRgb(uint8_t idx, uint8_t& r, uint8_t& g, uint8_t& b) {
+    switch (idx) {
+        case 1: r = 255; g = 0; b = 0; break;
+        case 2: r = 0; g = 255; b = 68; break;
+        case 3: r = 47; g = 124; b = 255; break;
+        case 4: r = 0; g = 229; b = 255; break;
+        case 5: r = 255; g = 224; b = 0; break;
+        case 6: r = 255; g = 138; b = 0; break;
+        case 7: r = 177; g = 76; b = 255; break;
+        default: r = 255; g = 255; b = 255; break;
+    }
+}
+
+int speedValue(uint8_t idx) {
+    if (idx == 0) return 12;
+    if (idx == 1) return 25;
+    return 50;
+}
+
+int estimateDurationMs(int nChars, int panelW, int speed) {
+    int width = 0;
+    for (int i = 0; i < nChars; i++) width += 5;
+    width += (nChars > 0 ? nChars - 1 : 0);
+    float pps = (float)(2 * (speed > 0 ? speed : 1));
+    float sec = ((float)(width + panelW)) / pps + 0.8f;
+    int ms = (int)(sec * 1000.0f);
+    if (ms < 2000) ms = 2000;
+    return ms;
+}
+
 void disconnectAndCleanup() {
     if (s_client) {
         if (s_client->isConnected()) s_client->disconnect();
         delay(150);
-        delete s_client;
+        NimBLEDevice::deleteClient(s_client);
         s_client = nullptr;
     }
     s_writeChar = nullptr;
     s_writeNoResponse = true;
 }
 
+bool connectAndSend(Settings& s, const String& input, bool allowScan) {
+    if (!ensureBle()) return false;
+    s_msgHead = s_msgTail = 0;
+    s_timeRequested = false;
+
+    String addrStr, pid;
+    uint8_t addrType = BLE_ADDR_PUBLIC;
+    bool haveType = false;
+    bool usedSaved = s.pjAddress.length() >= 6 && s.pjModel.length() >= 4;
+    if (usedSaved) {
+        addrStr = s.pjAddress;
+        pid = s.pjModel;
+        pid.toUpperCase();
+    } else {
+        if (!allowScan) {
+            Serial.println("[pj] no saved panel address/model");
+            stopBle();
+            return false;
+        }
+        if (!scanForPanel(false) || !s_found) {
+            Serial.println("[pj] no panel selected");
+            stopBle();
+            return false;
+        }
+        addrStr = s_foundAddrStr;
+        pid = s_foundPid;
+        addrType = s_foundAddrType;
+        haveType = true;
+    }
+    int panelW = 96, panelH = 16;
+    modelSize(pid, panelW, panelH);
+    Serial.printf("[pj] connecting to %s (%s) %dx%d...\n", addrStr.c_str(),
+                  pid.c_str(), panelW, panelH);
+
+    NimBLEAddress addr(std::string(addrStr.c_str()));
+    bool connected = false;
+    if (haveType) {
+        s_client = NimBLEDevice::createClient();
+        NimBLEAddress typedAddr(std::string(addrStr.c_str()), addrType);
+        connected = s_client->connect(typedAddr);
+    } else {
+        s_client = NimBLEDevice::createClient();
+        if (!s_client->connect(addr)) {
+            NimBLEDevice::deleteClient(s_client);
+            s_client = NimBLEDevice::createClient();
+            NimBLEAddress raddr(std::string(addrStr.c_str()), BLE_ADDR_RANDOM);
+            connected = s_client->connect(raddr);
+        } else {
+            connected = true;
+        }
+    }
+    if (!connected) {
+        Serial.println("[pj] connect failed");
+        stopBle();
+        return false;
+    }
+    delay(150);
+    uint16_t mtu = s_client->getMTU();
+    Serial.printf("[pj] connected, mtu=%u\n", (unsigned)mtu);
+
+    unsigned long base = strtoul(pid.substring(1).c_str(), nullptr, 16);
+    uint16_t svcShort = (uint16_t)(0xE000 | (base & 0x0FFF));
+    uint16_t writeShort = (uint16_t)(0xA000 | (base & 0x0FFF));
+    uint16_t notifyShort = (uint16_t)(0xF000 | (base & 0x0FFF));
+    NimBLERemoteService* svc = s_client->getService(uuidFromShort(svcShort));
+    if (!svc) {
+        Serial.printf("[pj] service %04X not found\n", svcShort);
+        stopBle();
+        return false;
+    }
+    s_writeChar = svc->getCharacteristic(uuidFromShort(writeShort));
+    NimBLERemoteCharacteristic* notifyChar =
+        svc->getCharacteristic(uuidFromShort(notifyShort));
+    if (!s_writeChar || !notifyChar) {
+        Serial.println("[pj] write/notify characteristic missing");
+        stopBle();
+        return false;
+    }
+    s_writeNoResponse = s_writeChar->canWriteNoResponse();
+    notifyChar->subscribe(true, onNotify, true);
+
+    if (!doHandshake()) {
+        stopBle();
+        return false;
+    }
+    PjProps props = readProperties();
+
+    // Save discovered panel for direct-connect next time.
+    if (s.pjAddress != addrStr || s.pjModel != pid) {
+        s.pjAddress = addrStr;
+        s.pjModel = pid;
+    }
+
+    int maxChars = (props.valid && props.support600) ? 600 : 100;
+    int chunkLimit = maxChars > 1 ? maxChars - 1 : maxChars;
+    String text = normalizeText(input);
+    if (text.length() == 0) text = "MOTE TEST";
+    std::vector<String> chunks = splitTextChunks(text, chunkLimit);
+    if (chunks.empty()) {
+        stopBle();
+        return false;
+    }
+    uint8_t cr, cg, cb;
+    colorRgb(s.pjColor, cr, cg, cb);
+    int speed = speedValue(s.pjSpeed);
+    Serial.printf("[pj] sending %u chars in %u chunk(s), color=%s speed=%s\n",
+                  (unsigned)text.length(), (unsigned)chunks.size(),
+                  pixelJoyColorName(s.pjColor),
+                  pixelJoySpeedName(s.pjSpeed));
+
+    bool allOk = true;
+    for (size_t ci = 0; ci < chunks.size(); ci++) {
+        String chunk = chunks[ci];
+        String effective = chunk;
+        if (!effective.endsWith(" ")) effective += " ";
+        std::vector<uint8_t> fileData;
+        int glyphs = effective.length();
+        fileData.reserve(glyphs * (4 + panelH));
+        for (unsigned i = 0; i < effective.length(); i++)
+            appendGlyph(fileData, effective.charAt(i), panelH,
+                        props.valid && props.support600);
+        char fn[16];
+        snprintf(fn, sizeof(fn), "txt%06lu",
+                 (unsigned long)((millis() + (unsigned long)ci * 137UL) % 1000000));
+        String fileName(fn);
+        Serial.printf("[pj] chunk %u/%u '%s' (%u glyphs, %u bytes)\n",
+                      (unsigned)(ci + 1), (unsigned)chunks.size(), chunk.c_str(),
+                      (unsigned)glyphs, (unsigned)fileData.size());
+        if (!uploadFile(fileName, fileData, props, mtu)) {
+            allOk = false;
+            break;
+        }
+        std::vector<uint8_t> showPayload = buildShowTextPayload(
+            fileName, glyphs, props.valid && props.support600, cr, cg, cb,
+            speed);
+        std::vector<uint8_t> showFrame =
+            makeFrame(CMD_SHOW_TEXT, showPayload.data(), showPayload.size());
+        if (showFrame.empty() || !writeRaw(showFrame)) {
+            Serial.println("[pj] show_text write failed");
+            allOk = false;
+            break;
+        }
+        if (ci + 1 < chunks.size()) {
+            int dur = estimateDurationMs(glyphs, panelW, speed);
+            Serial.printf("[pj] waiting %dms for chunk display\n", dur);
+            delay(dur);
+        }
+    }
+    if (allOk) {
+        delay(800);
+        Serial.println("[pj] show_text sent");
+    }
+    stopBle();
+    return allOk;
+}
+
 }  // namespace
+
+const char* pixelJoyColorName(uint8_t idx) {
+    static const char* NAMES[8] = {"WHITE", "RED", "GREEN", "BLUE",
+                                   "CYAN", "YELLOW", "ORANGE", "PURPLE"};
+    return NAMES[idx < 8 ? idx : 0];
+}
+
+uint8_t pixelJoyColorCount() { return 8; }
+
+const char* pixelJoySpeedName(uint8_t idx) {
+    static const char* NAMES[3] = {"SLOW", "NORMAL", "FAST"};
+    return NAMES[idx < 3 ? idx : 2];
+}
 
 bool pixelJoyBleActive() { return s_bleStarted; }
 
 void pixelJoyScan() {
     if (!ensureBle()) return;
     scanForPanel(true);
+    stopBle();
 }
 
-bool pixelJoySendText(const String& input) {
-    if (!ensureBle()) return false;
-    if (!scanForPanel(false) || !s_found) {
-        Serial.println("[pj] no panel selected");
-        return false;
-    }
-    int panelW = 96, panelH = 16;
-    modelSize(s_foundPid, panelW, panelH);
-    Serial.printf("[pj] connecting to %s (%s) %dx%d...\n",
-                  s_foundName.c_str(), s_foundPid.c_str(), panelW, panelH);
-    s_msgHead = s_msgTail = 0;
-    s_timeRequested = false;
-    s_client = BLEDevice::createClient();
-    if (!s_client->connect(BLEAddress(s_foundAddr), s_foundAddrType)) {
-        Serial.println("[pj] connect failed");
-        delete s_client;
-        s_client = nullptr;
-        return false;
-    }
-    delay(150);
-    uint16_t mtu = s_client->getMTU();
-    if (s_client->setMTU(512)) {
-        delay(100);
-        mtu = s_client->getMTU();
-    }
-    Serial.printf("[pj] connected, mtu=%u\n", (unsigned)mtu);
-
-    // Derive UUIDs from P0xx PID (e.g. P0AD -> E0AD/A0AD/F0AD).
-    unsigned long base = strtoul(s_foundPid.substring(1).c_str(), nullptr, 16);
-    uint16_t svcShort = (uint16_t)(0xE000 | (base & 0x0FFF));
-    uint16_t writeShort = (uint16_t)(0xA000 | (base & 0x0FFF));
-    uint16_t notifyShort = (uint16_t)(0xF000 | (base & 0x0FFF));
-    BLERemoteService* svc = s_client->getService(uuidFromShort(svcShort));
-    if (!svc) {
-        Serial.printf("[pj] service %04X not found\n", svcShort);
-        disconnectAndCleanup();
-        return false;
-    }
-    s_writeChar = svc->getCharacteristic(uuidFromShort(writeShort));
-    BLERemoteCharacteristic* notifyChar =
-        svc->getCharacteristic(uuidFromShort(notifyShort));
-    if (!s_writeChar || !notifyChar) {
-        Serial.println("[pj] write/notify characteristic missing");
-        disconnectAndCleanup();
-        return false;
-    }
-    s_writeNoResponse = s_writeChar->canWriteNoResponse();
-    Serial.printf("[pj] chars ok, writeNoResponse=%s\n",
-                  s_writeNoResponse ? "yes" : "no");
-    notifyChar->registerForNotify(onNotify);
-
-    if (!doHandshake()) {
-        disconnectAndCleanup();
-        return false;
-    }
-    PjProps props = readProperties();
-    bool support600 = props.valid && props.support600;
-
-    // Single A0 SEND_FILE frame limit: payload <= 247 bytes. Limit text POC
-    // accordingly (multi-packet upload comes in a later stage).
-    String text = input;
-    text.trim();
-    if (text.length() == 0) text = "MOTE TEST";
-    String fileName;
-    char fn[16];
-    snprintf(fn, sizeof(fn), "txt%06lu", (unsigned long)(millis() % 1000000));
-    fileName = String(fn);
-    int nameLen = fileName.length();
-    int maxPayload = 247;
-    int perGlyph = 3 + (support600 ? 2 : 1) + panelH;  // width<=5 -> 1 byte/row
-    int maxChars = (maxPayload - 1 - nameLen) / perGlyph;
-    if (maxChars < 1) maxChars = 1;
-    if ((int)text.length() > maxChars) {
-        Serial.printf("[pj] POC limit %d chars; truncating '%s'\n", maxChars,
-                      text.c_str());
-        text = text.substring(0, maxChars);
-    }
-    std::vector<uint8_t> fileData;
-    fileData.reserve(text.length() * perGlyph);
-    for (unsigned i = 0; i < text.length(); i++)
-        appendGlyph(fileData, text.charAt(i), panelH, support600);
-    std::vector<uint8_t> uploadPayload;
-    uploadPayload.push_back((uint8_t)nameLen);
-    for (int i = 0; i < nameLen; i++)
-        uploadPayload.push_back((uint8_t)fileName.charAt(i));
-    uploadPayload.insert(uploadPayload.end(), fileData.begin(), fileData.end());
-    Serial.printf("[pj] uploading '%s' (%u glyph bytes, payload %u)\n",
-                  text.c_str(), (unsigned)fileData.size(),
-                  (unsigned)uploadPayload.size());
-    std::vector<uint8_t> sendFrame =
-        makeFrame(CMD_SEND_FILE, uploadPayload.data(), uploadPayload.size());
-    if (sendFrame.empty()) {
-        Serial.println("[pj] POC upload frame too large");
-        disconnectAndCleanup();
-        return false;
-    }
-    if (!writeRaw(sendFrame)) {
-        disconnectAndCleanup();
-        return false;
-    }
-    std::vector<uint8_t> fileReply;
-    if (!waitReply(CMD_SEND_FILE, fileReply, 10000)) {
-        Serial.println("[pj] upload reply timeout");
-        disconnectAndCleanup();
-        return false;
-    }
-    bool fileOk = fileReply.size() > 0 && fileReply[0] == 1;
-    Serial.printf("[pj] upload reply: %s\n", fileOk ? "OK" : "FAILED");
-    if (!fileOk) {
-        disconnectAndCleanup();
-        return false;
-    }
-
-    std::vector<uint8_t> showPayload =
-        buildShowTextPayload(fileName, (int)text.length(), support600);
-    std::vector<uint8_t> showFrame =
-        makeFrame(CMD_SHOW_TEXT, showPayload.data(), showPayload.size());
-    if (showFrame.empty() || !writeRaw(showFrame)) {
-        Serial.println("[pj] show_text write failed");
-        disconnectAndCleanup();
-        return false;
-    }
-    delay(1200);
-    Serial.println("[pj] show_text sent");
-    disconnectAndCleanup();
-    return true;
+bool pixelJoySendMessage(Settings& s, const String& text, bool allowScan) {
+    return connectAndSend(s, text, allowScan);
 }

@@ -622,6 +622,9 @@ GroqReply groqComplete(const Settings& s, JsonDocument& req, size_t promptChars,
             lastCode = code;
             lastError = "HTTP request failed: " + String(code) + " " +
                         HTTPClient::errorToString(code);
+            Serial.printf("[groq] POST failed code=%d err=%s heap=%u maxAlloc=%u\n",
+                          code, HTTPClient::errorToString(code).c_str(),
+                          ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
             break;
         }
 
