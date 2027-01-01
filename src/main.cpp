@@ -270,7 +270,8 @@ static void drawAppHeader(bool sleeping) {
             hLimit = settings.dailyBudget;
             hTag = "DS";
         } else {
-            int mi = settings.model % GROQ_MODEL_COUNT;
+            int mi = groqDisplayModelIndex(settings.model,
+                                           settings.modelSoftLimit);
             hUsed = groqModelUsed(mi);
             hLimit = groqModelLimit(mi);
             if (hLimit == 0) hLimit = GROQ_MODEL_DAILY_LIMIT;
@@ -840,7 +841,8 @@ static void renderMain() {
                                 settings.deepseekPeakSaver,
                                 settings.pjEnabled,
                                 String(pixelJoyColorName(settings.pjColor)),
-                                String(pixelJoySpeedName(settings.pjSpeed)));
+                                String(pixelJoySpeedName(settings.pjSpeed)),
+                                settings.mixMask);
     } else if (currentMode == MODE_SCREEN) {
         stopSaver();
         refreshHeader();
@@ -2043,7 +2045,7 @@ static bool handleUiTap(int x, int y) {
                 applyPortalResult();
                 if (res) settingsOpen = false;
             }
-        } else {  // page 10: PixelJoy BLE LED panel
+        } else if (settingsPage == 9) {  // page 10: PixelJoy BLE LED panel
             if (row == 0) {
                 settings.pjEnabled = !settings.pjEnabled;
                 saveSettings(settings);
@@ -2073,6 +2075,13 @@ static bool handleUiTap(int x, int y) {
             } else if (row == 3) {
                 presenceCsiStop();
                 pixelJoyMirror(String("MOTE TEST"), true);
+            }
+        } else {  // page 11: MIX source toggles
+            if (row >= 0 && row < 4) {
+                settings.mixMask ^= (uint8_t)(1u << row);
+                saveSettings(settings);
+                Serial.printf("[mix] mask=0x%02X (%s)\n", settings.mixMask,
+                              (settings.mixMask & (1u << row)) ? "on" : "off");
             }
         }
         renderMain();
@@ -2221,7 +2230,8 @@ static void doThought(uint32_t nowMs, bool tValid, time_t epoch, bool forced) {
     if (!demo) {
         uint8_t want = contentResolveSource(settings.contentSource,
                                              settings.dailyBudget,
-                                             settings.nwsMixPerDay);
+                                             settings.nwsMixPerDay,
+                                             settings.mixMask);
         if (want == CONTENT_NWS) {
             if (forecastValid) {
                 contentKind = CONTENT_NWS;
@@ -2439,9 +2449,13 @@ static void printStatus(uint32_t nowMs) {
     Serial.printf("Mood: %s  pending touches: %u  last thoughts: %u  history: %d\n",
                   mem.mood[0] ? mem.mood : "(none)", mem.pendingTouches,
                   mem.lastCount, historyCount());
-    Serial.printf("Content source: %s  NWS MIX/day: %u\n",
+    Serial.printf("Content source: %s  NWS MIX/day: %u  MIX mask: 0x%02X%s%s%s%s\n",
                   contentSourceName(settings.contentSource),
-                  settings.nwsMixPerDay);
+                  settings.nwsMixPerDay, settings.mixMask,
+                  (settings.mixMask & 1u) ? " CHATBOT" : "",
+                  (settings.mixMask & 2u) ? " WIKI" : "",
+                  (settings.mixMask & 4u) ? " JOKES" : "",
+                  (settings.mixMask & 8u) ? " QUOTES" : "");
     Serial.printf("PixelJoy: enabled=%s addr=%s model=%s color=%s speed=%s BLE=%s\n",
                   settings.pjEnabled ? "yes" : "no",
                   settings.pjAddress.length() ? settings.pjAddress.c_str() : "-",

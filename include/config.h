@@ -179,7 +179,7 @@ static inline int groqCompletionBudget(size_t promptChars,
 #define SET_ROW_H    32
 #define SET_ROW_GAP  36
 #define SET_ROW_COUNT 5
-#define SETTINGS_PAGES 10
+#define SETTINGS_PAGES 11
 
 // Arrow hit zones inside an adjustable settings row (offsets from SET_ROW_X)
 #define SET_ARROW_LEFT_OFF  242
@@ -231,6 +231,9 @@ static inline int groqCompletionBudget(size_t promptChars,
 #define CONTENT_MIX        4
 #define CONTENT_NWS        5
 #define CONTENT_SOURCE_COUNT 6
+// MIX deck enable bits (bit = content kind: CHATBOT/WIKI/JOKES/QUOTES)
+#define MIX_BIT(kind) (1u << (kind))
+#define DEF_MIX_MASK 0x0B   // CHATBOT + WIKI + QUOTES; JOKES off by default
 #define DEF_NWS_MIX_PER_DAY 2
 #define MAX_NWS_MIX_PER_DAY 100
 

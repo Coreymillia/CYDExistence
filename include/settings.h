@@ -32,6 +32,7 @@ struct Settings {
     bool playback = true;      // replay older history while waiting
     uint8_t contentSource = CONTENT_CHATBOT;  // chatbot/wiki/jokes/quotes/mix/nws
     uint8_t nwsMixPerDay = DEF_NWS_MIX_PER_DAY;  // NWS uses per day in MIX
+    uint8_t mixMask = DEF_MIX_MASK;  // enabled CHATBOT/WIKI/JOKES/QUOTES kinds in MIX
     bool sdEnabled = true;     // optional SD life log
     uint8_t model = 0;         // preferred Groq model index (0..GROQ_MODEL_COUNT-1)
     uint8_t modelSoftLimit = DEF_MODEL_SOFT_LIMIT;  // switch models before 429

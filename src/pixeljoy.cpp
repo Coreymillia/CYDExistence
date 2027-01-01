@@ -452,6 +452,8 @@ const uint8_t* font5x7(char in) {
     static const uint8_t LP[5] = {0x00, 0x1C, 0x22, 0x41, 0x00};
     static const uint8_t RP[5] = {0x00, 0x41, 0x22, 0x1C, 0x00};
     static const uint8_t PLUS[5] = {0x08, 0x08, 0x3E, 0x08, 0x08};
+    static const uint8_t SEMI[5] = {0x00, 0x56, 0x36, 0x00, 0x00};
+    static const uint8_t DQUOTE[5] = {0x00, 0x07, 0x00, 0x07, 0x00};
     char c = in;
     if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
     switch (c) {
@@ -471,7 +473,8 @@ const uint8_t* font5x7(char in) {
         case '9': return N9;
         case '.': return DOT; case ',': return COMMA; case '!': return EXCL;
         case '?': return QUES; case '-': return DASH; case '\'': return APOS;
-        case ':': return COLON; case '/': return SLASH;
+        case ':': return COLON; case ';': return SEMI;
+        case '/': return SLASH; case '"': return DQUOTE;
         case '(': return LP; case ')': return RP; case '+': return PLUS;
         default: return QUES;
     }
@@ -658,19 +661,23 @@ std::vector<String> splitTextChunks(const String& text, int limit) {
     std::vector<String> chunks;
     String remaining = normalizeText(text);
     if (remaining.length() == 0) return chunks;
-    if (limit < 1) limit = 1;
+    if (limit < 2) limit = 2;
     while ((int)remaining.length() > limit) {
         String window = remaining.substring(0, limit);
-        int cut = -1;
+        int sp = window.lastIndexOf(' ');
+        int punctCut = -1;
         const char punct[] = {'.', '!', '?', ';', ','};
         for (char pc : punct) {
             int pos = window.lastIndexOf(pc);
-            if (pos >= limit / 2) cut = max(cut, pos + 1);
+            if (pos >= limit / 3) punctCut = max(punctCut, pos + 1);
         }
-        if (cut < 0) {
-            int sp = window.lastIndexOf(' ');
-            if (sp >= limit / 2) cut = sp;
-        }
+        int cut = -1;
+        if (punctCut > 0 && (sp <= 0 || punctCut >= sp))
+            cut = punctCut;
+        else if (sp >= limit / 4)
+            cut = sp;
+        else
+            cut = limit;  // single very long word: hard cut
         if (cut <= 0) cut = limit;
         String chunk = remaining.substring(0, cut);
         chunk.trim();
@@ -711,9 +718,9 @@ int estimateDurationMs(int nChars, int panelW, int speed) {
     for (int i = 0; i < nChars; i++) width += 5;
     width += (nChars > 0 ? nChars - 1 : 0);
     float pps = (float)(2 * (speed > 0 ? speed : 1));
-    float sec = ((float)(width + panelW)) / pps + 0.8f;
+    float sec = ((float)(width + panelW)) / pps + 1.8f;
     int ms = (int)(sec * 1000.0f);
-    if (ms < 2000) ms = 2000;
+    if (ms < 3000) ms = 3000;
     return ms;
 }
 
@@ -837,6 +844,19 @@ bool connectAndSend(Settings& s, const String& input, bool allowScan) {
                   (unsigned)text.length(), (unsigned)chunks.size(),
                   pixelJoyColorName(s.pjColor),
                   pixelJoySpeedName(s.pjSpeed));
+    {
+        String joined;
+        for (size_t i = 0; i < chunks.size(); i++) {
+            if (i) joined += ' ';
+            joined += chunks[i];
+        }
+        String a = joined, b = text;
+        a.replace(" ", "");
+        b.replace(" ", "");
+        if (a != b)
+            Serial.printf("[pj] WARN chunk splice mismatch (%u vs %u chars)\n",
+                          (unsigned)a.length(), (unsigned)b.length());
+    }
 
     bool allOk = true;
     for (size_t ci = 0; ci < chunks.size(); ci++) {

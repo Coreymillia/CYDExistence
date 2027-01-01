@@ -36,6 +36,7 @@ static ModelQuota sQuota[GROQ_MODEL_COUNT];
 // Paid DeepSeek request count for the software daily cap (UTC day fallback).
 static uint16_t sDsUsed = 0;
 static uint32_t sDsDayKey = 0;
+static int s_lastModelUsed = -1;
 
 static uint16_t clampLimit(int v) {
     if (v < 1) return GROQ_MODEL_DAILY_LIMIT;
@@ -194,6 +195,7 @@ void groqQuotaReset() {
     }
     sDsUsed = 0;
     sDsDayKey = dk;
+    s_lastModelUsed = -1;
     groqQuotaSave();
     Serial.println("[quota] all model counters reset");
 }
@@ -269,6 +271,17 @@ bool groqProbeDue(uint8_t softLimit) {
             return true;
     }
     return false;
+}
+
+int groqDisplayModelIndex(uint8_t preferred, uint8_t softLimit) {
+    int start = (int)(preferred % GROQ_MODEL_COUNT);
+    for (int off = 0; off < GROQ_MODEL_COUNT; off++) {
+        int idx = (start + off) % GROQ_MODEL_COUNT;
+        if (modelHasCapacity(idx, softLimit)) return idx;
+    }
+    if (s_lastModelUsed >= 0 && s_lastModelUsed < GROQ_MODEL_COUNT)
+        return s_lastModelUsed;
+    return start;
 }
 
 uint32_t groqNextResetEpoch(time_t now, uint8_t softLimit) {
@@ -552,6 +565,7 @@ GroqReply groqComplete(const Settings& s, JsonDocument& req, size_t promptChars,
         if (!modelHasCapacity(idx, s.modelSoftLimit)) continue;
         attempted = true;
         lastModel = idx;
+        s_lastModelUsed = idx;
         const GroqModelInfo& mi = MODELS[idx];
         Serial.printf("[groq] trying %s (%u/%u, soft %u)\n", mi.name,
                       sQuota[idx].used, sQuota[idx].limit,

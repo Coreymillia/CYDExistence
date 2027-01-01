@@ -42,6 +42,7 @@ Settings loadSettings() {
     s.playback = p.getBool("play", true);
     s.contentSource = p.getUChar("src", CONTENT_CHATBOT);
     s.nwsMixPerDay = p.getUChar("nws", DEF_NWS_MIX_PER_DAY);
+    s.mixMask = p.getUChar("mixm", DEF_MIX_MASK);
     s.sdEnabled = p.getBool("sd", true);
     s.model = p.getUChar("mdl", 0);
     s.modelSoftLimit = p.getUChar("mcap", DEF_MODEL_SOFT_LIMIT);
@@ -62,6 +63,7 @@ Settings loadSettings() {
     if (s.contentSource >= CONTENT_SOURCE_COUNT) s.contentSource = CONTENT_CHATBOT;
     if (s.nwsMixPerDay > MAX_NWS_MIX_PER_DAY)
         s.nwsMixPerDay = DEF_NWS_MIX_PER_DAY;
+    s.mixMask &= 0x0F;
     if (s.provider >= PROVIDER_COUNT) s.provider = PROVIDER_GROQ;
     if (s.model >= GROQ_MODEL_COUNT) s.model = 0;
     if (s.modelSoftLimit < MIN_MODEL_SOFT_LIMIT ||
@@ -126,6 +128,7 @@ void saveSettings(const Settings& s) {
     p.putBool("play", s.playback);
     p.putUChar("src", s.contentSource);
     p.putUChar("nws", s.nwsMixPerDay);
+    p.putUChar("mixm", s.mixMask);
     p.putBool("sd", s.sdEnabled);
     p.putUChar("mdl", s.model);
     p.putUChar("mcap", s.modelSoftLimit);

@@ -63,7 +63,8 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                              bool deepseekPeakSaver,
                              bool pjEnabled,
                              const String& pjColorName,
-                             const String& pjSpeedName);
+                             const String& pjSpeedName,
+                             uint8_t mixMask);
 void displayDrawEditor(const String& title, const String& value);
 const char* displayEditorKeyLabel(int idx);  // 0..15, row-major
 void displayDrawHistory(const String& text, const String& mood,

@@ -68,6 +68,8 @@ Or join the AP from a phone and open `http://192.168.4.1`:
      flash and used when DeepSeek is selected.
    - **DeepSeek peak saver checkbox** — optional fallback to the saved Groq
      model during DeepSeek peak pricing hours.
+   - **MIX settings** — CHATBOT / WIKI / JOKES / QUOTES checkboxes (JOKES off
+     by default); NWS remains controlled by NWS SET on Page 7.
    - **Wake time** / **Sleep time** (ON/OFF window; default `08:00` / `23:00`)
    - **Thoughts per day** (default `300`, configurable 1–300)
    - **Latitude / Longitude** — US coordinates enable free **NWS active
@@ -118,12 +120,14 @@ The top bar is always present during normal operation:
 - **Refresh icon** (circular arrow in the gap after the mode label) replays
   the latest generated thought from the top and resets playback to start over
   from newest history entry (history index 0).
-- Centre shows a compact **M1**…**M8** mode tag, or **S1/10**…**S10/10** in
+- Centre shows a compact **M1**…**M8** mode tag, or **S1/11**…**S11/11** in
   settings.
-- **Request counter** right of centre shows the **selected model's** observed
-  usage over its own limit, labelled with a short model tag (`20B 19/100`,
-  `120B 7/100`, `QWEN 3/100`; DeepSeek shows `DS 4/300`). Turns amber at 80%
-  of that model's limit and red at the cap; demo mode shows `DEMO`.
+- **Request counter** right of centre follows the **currently eligible Groq
+  model** in preferred → failover order, labelled with its short tag and count
+  (`20B 19/100`, `120B 7/100`, `QWEN 3/100`; DeepSeek shows `DS 4/300`). When
+  the preferred model reaches SWITCH AT or fails over, the header automatically
+  updates to the next model actually being used. Turns amber at 80% of that
+  model's limit and red at the cap; demo mode shows `DEMO`.
 - **Red exclamation mark** appears when NWS has an active weather alert;
   tap it to jump straight to Mode 4.
 - **Sleep icon** — a small crescent moon appears while in the sleep window.
@@ -480,43 +484,43 @@ thought in the new mode; the next scheduled thought follows the same rhythm.
 
 ### On-device settings (header gear)
 
-Ten pages, with a split **BACK | NEXT** bar at the bottom:
+Eleven pages, with a split **BACK | NEXT** bar at the bottom:
 
-**Page 1 / 10**
+**Page 1 / 11**
 1. **INVERT DISPLAY** — ON/OFF (panel polarity)
 2. **COLOR SWAP** — ON/OFF (RGB↔BGR colour order fix)
 3. **DEMO MODE** — ON/OFF (offline mock thoughts)
 4. **OPEN AP SETTINGS** — starts the setup AP at any time; all web fields are
    available, and saving restarts back into normal operation
 
-**Page 2 / 10**
+**Page 2 / 11**
 1. **WAKE TIME** — `<` / `>` adjust by 30 minutes
 2. **SLEEP TIME** — `<` / `>` adjust by 30 minutes
 3. **BG COLOR** — cycles BLACK / MIDNIGHT / FOREST / PLUM / CHARCOAL / DEEP TEAL
 4. **TEXT COLOR** — cycles MOOD (auto by mood) / WHITE / CYAN / GREEN / AMBER /
    VIOLET / ROSE / RED
 
-**Page 3 / 10**
+**Page 3 / 11**
 1. **LATITUDE** — opens a numeric keypad editor
 2. **LONGITUDE** — opens a numeric keypad editor
 3. **REQUESTS/DAY** — `<` / `>` adjust by 5 (1–300)
 4. **REFRESH WEATHER** — forces an NWS alert + forecast refetch
 
-**Page 4 / 10**
+**Page 4 / 11**
 1. **TYPEWRITER** — ON/OFF (typing animation in both modes)
 2. **SUBTLE EFFECTS** — ON/OFF (Mode 1 idle highlight/pulse/scanline + Mode 2 glitch event)
 3. **SCROLL SPEED** — `<` / `>` cycles SLOW (10 px/s) / NORMAL (16 px/s) /
    FAST (26 px/s) for typewriter-off overflow scrolling in Modes 2–4
 4. **HISTORY LOG** — opens the saved message viewer
 
-**Page 5 / 10**
+**Page 5 / 11**
 1. **TIMEZONE** — `<` / `>` cycles EASTERN / CENTRAL / MOUNTAIN / ARIZONA /
    PACIFIC / ALASKA / HAWAII / UTC
 2. **24-HOUR CLOCK** — ON/OFF
 3. **CLOCK SECONDS** — ON/OFF
 4. **SHOW UTC CLOCK** — ON/OFF
 
-**Page 6 / 10**
+**Page 6 / 11**
 1. **SLEEP SCREEN** — `<` / `>` cycles **CANNED** (typed sleep thoughts),
    **VISUAL** (calm savers below the header), or **MIX** (alternating savers
    and occasional canned thoughts; default).
@@ -538,7 +542,7 @@ Ten pages, with a split **BACK | NEXT** bar at the bottom:
    asleep, playback is suspended so sleep screensavers keep their normal
    behavior.
 
-**Page 7 / 10**
+**Page 7 / 11**
 1. **CLEAR CONVERSATION** — clears the persistent chat history and open
    conversation thread (generated thought history and playback are kept).
    Also available as serial `clearchat`.
@@ -554,7 +558,7 @@ Ten pages, with a split **BACK | NEXT** bar at the bottom:
    logging completely; ON attempts an immediate mount. Can be toggled anytime
    as a safety switch if a card is absent or unreliable.
 
-**Page 8 / 10**
+**Page 8 / 11**
 1. **MODEL** — `<` / `>` selects the preferred Groq model, cycling
    **GPT-OSS-20B / GPT-OSS-120B / QWEN3.8-27B**. Each request starts with the
    preferred model; if it reaches the per-model switch cap or returns HTTP 429,
@@ -569,7 +573,7 @@ Ten pages, with a split **BACK | NEXT** bar at the bottom:
 4. **SPARE/MODEL** — read-only display of the headroom left by SWITCH AT at the
    standard 100/model free limit (default `10`).
 
-**Page 9 / 10**
+**Page 9 / 11**
 1. **PROVIDER** — `<` / `>` switches between **GROQ** and **DEEPSEEK**.
    Groq uses the preferred model/switch-at/failover behavior on Page 8. DeepSeek
    uses the paid key saved from the setup AP and `deepseek-flash` only.
@@ -583,7 +587,7 @@ Ten pages, with a split **BACK | NEXT** bar at the bottom:
 4. **DS MODEL** — read-only `FLASH 240T` (`deepseek-flash`, non-thinking,
    240-token completion cap).
 
-**Page 10 / 10**
+**Page 10 / 11**
 1. **PIXELJOY** — ON/OFF live mirror enable (default OFF). When ON, new
    generated thoughts and Groq chat replies are mirrored to the saved PixelJoy
    BLE panel; history playback is never mirrored and mirroring is skipped while
@@ -593,6 +597,17 @@ Ten pages, with a split **BACK | NEXT** bar at the bottom:
 3. **PJ SPEED** — `<` / `>` cycles SLOW (12) / NORMAL (25) / FAST (50, default).
 4. **PJ TEST** — sends `MOTE TEST` right now using the saved panel (or scans if
    none is saved).
+
+**Page 11 / 11 — MIX SETTINGS**
+Four ON/OFF toggles for what MIX includes between NWS turns:
+1. **MIX CHATBOT** — self-generated chatbot thoughts (fallback if all off).
+2. **MIX WIKI** — random Wikipedia summaries.
+3. **MIX JOKES** — dad jokes (default **OFF** to keep them out of the mix).
+4. **MIX QUOTES** — random quotations with author context.
+
+NWS remains controlled separately by **NWS SET** on Page 7. The same four
+checkboxes are also available in the setup AP. Changes take effect on the next
+MIX turn; MIX shuffles only the enabled kinds.
 
 **BACK** goes to the previous page, or closes settings from page 1. **NEXT**
 cycles pages. The keypad has 0–9, `.`, `-`, DEL, CLR, CANCEL, OK; it validates
@@ -803,7 +818,10 @@ completes the CCHIP handshake, reads properties, rasterizes 5x7 glyphs into
 frames with ACKs, splits long messages into panel-sized chunks (99 glyphs plus
 a trailing spacer on non-600 panels, 599 on 600-capable panels), sends
 `SHOW_TEXT` marquee commands with the selected color/speed, and waits the
-estimated scroll duration between chunks.
+estimated scroll duration plus a longer safety margin between chunks. Splits
+prefer punctuation or word boundaries (never mid-word unless a single word is
+longer than the limit); serial logs each chunk and warns if the chunks don't
+reconstruct the original character count. `;` and `"` are also rendered.
 
 Live mirroring behavior:
 - Mirrors a new thought and a Groq chat reply only; history playback is not

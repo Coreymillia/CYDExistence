@@ -22,7 +22,7 @@ const char* contentSourceName(uint8_t idx) {
 uint8_t contentSourceCount() { return CONTENT_SOURCE_COUNT; }
 
 uint8_t contentResolveSource(uint8_t configured, uint16_t dailyBudget,
-                             uint8_t nwsPerDay) {
+                             uint8_t nwsPerDay, uint8_t mixMask) {
     if (configured != CONTENT_MIX) return configured;
 
     // Spread the configured NWS turns evenly across the daily MIX budget.
@@ -44,20 +44,34 @@ uint8_t contentResolveSource(uint8_t configured, uint16_t dailyBudget,
         }
     }
 
-    // The other turns rotate through a shuffled four-kind deck
-    // (CHATBOT + WIKI + JOKES + QUOTES), no repeat until all four appear.
+    // The other turns rotate through a shuffled deck containing only the
+    // enabled kinds (CHATBOT/WIKI/JOKES/QUOTES), no repeat until all appear.
     static uint8_t deck[4];
     static uint8_t pos = 4;
     static uint8_t lastPick = 255;
-    if (pos >= 4) {
-        for (uint8_t i = 0; i < 4; i++) deck[i] = i;
-        for (int i = 3; i > 0; i--) {
+    static uint8_t lastMask = 0xFF;
+    uint8_t enabled[4];
+    uint8_t enabledCount = 0;
+    for (uint8_t kind = 0; kind < 4; kind++) {
+        if (mixMask & (1u << kind)) enabled[enabledCount++] = kind;
+    }
+    if (enabledCount == 0) {
+        enabled[enabledCount++] = CONTENT_CHATBOT;  // safe fallback
+    }
+    if (mixMask != lastMask) {
+        lastMask = mixMask;
+        pos = 4;
+        lastPick = 255;
+    }
+    if (pos >= enabledCount) {
+        for (uint8_t i = 0; i < enabledCount; i++) deck[i] = enabled[i];
+        for (int i = (int)enabledCount - 1; i > 0; i--) {
             int j = (int)(esp_random() % (uint32_t)(i + 1));
             uint8_t t = deck[i];
             deck[i] = deck[j];
             deck[j] = t;
         }
-        if (deck[0] == lastPick) {
+        if (enabledCount > 1 && deck[0] == lastPick) {
             uint8_t t = deck[0];
             deck[0] = deck[1];
             deck[1] = t;

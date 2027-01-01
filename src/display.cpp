@@ -909,7 +909,8 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                              bool deepseekPeakSaver,
                              bool pjEnabled,
                              const String& pjColorName,
-                             const String& pjSpeedName) {
+                             const String& pjSpeedName,
+                             uint8_t mixMask) {
     displayStop();
     gfx->fillRect(0, HEADER_H, SCREEN_W, SCREEN_H - HEADER_H, bgColor);
 
@@ -1006,7 +1007,7 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
                       String(deepseekKeySet ? "SET" : "NOT SET"));
         drawActionRow(SET_ROW_Y + 3 * SET_ROW_GAP, "DS MODEL",
                       String("FLASH 240T"));
-    } else {
+    } else if (page == 9) {
         drawButtonBox(SET_ROW_X, SET_ROW_Y + 0 * SET_ROW_GAP, SET_ROW_W,
                       SET_ROW_H, "PIXELJOY",
                       pjEnabled ? "ON" : "OFF", false, pjEnabled);
@@ -1015,6 +1016,14 @@ void displayDrawSettingsPage(int page, bool invertOn, bool colorSwapOn,
         drawAdjustRow(SET_ROW_Y + 2 * SET_ROW_GAP, "PJ SPEED",
                       pjSpeedName, false);
         drawActionRow(SET_ROW_Y + 3 * SET_ROW_GAP, "PJ TEST", String(">"));
+    } else {
+        const char* labels[4] = {"MIX CHATBOT", "MIX WIKI", "MIX JOKES",
+                                 "MIX QUOTES"};
+        for (int i = 0; i < 4; i++) {
+            bool on = (mixMask & (1u << i)) != 0;
+            drawButtonBox(SET_ROW_X, SET_ROW_Y + i * SET_ROW_GAP, SET_ROW_W,
+                          SET_ROW_H, labels[i], on ? "ON" : "OFF", false, on);
+        }
     }
     drawSettingsBottomBar();
 }

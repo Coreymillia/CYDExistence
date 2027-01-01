@@ -51,6 +51,7 @@ uint16_t groqTotalCapacity(uint8_t softLimit = 0);
 uint16_t groqTotalHeadroom(uint8_t softLimit = 0);
 bool groqQuotaHasCapacity(uint8_t softLimit = 0);
 bool groqProbeDue(uint8_t softLimit = 0);
+int groqDisplayModelIndex(uint8_t preferred, uint8_t softLimit);
 uint32_t groqNextResetEpoch(time_t now, uint8_t softLimit = 0);
 
 // Sends a chat-completions request. `req` must already contain "messages"

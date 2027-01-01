@@ -15,7 +15,7 @@ const char* contentSourceName(uint8_t idx);
 uint8_t contentSourceCount();
 // Resolves CHATBOT/WIKI/JOKES/QUOTES/MIX to an actual fetchable kind.
 uint8_t contentResolveSource(uint8_t configured, uint16_t dailyBudget,
-                             uint8_t nwsPerDay);
+                             uint8_t nwsPerDay, uint8_t mixMask = DEF_MIX_MASK);
 // Fetch one random item for CONTENT_WIKI / CONTENT_JOKES / CONTENT_QUOTES.
 bool contentFetch(uint8_t source, ContentItem& item, String& error);
 // Formats the fetched item as bounded source facts for the Groq prompt.

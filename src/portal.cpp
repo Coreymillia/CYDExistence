@@ -217,6 +217,17 @@ static String pageForm(const Settings& cur) {
     h += "<div class='hint'>Live mirror briefly turns WiFi off, connects BLE, "
          "sends the newest thought or chat reply, then restores WiFi. Disabled "
          "during sleep. Run serial pjtest once to discover/save a panel.</div>";
+    h += "<label>MIX settings (which sources are mixed in)</label>";
+    h += String("<label class='chk'><input type='checkbox' name='mixcb' ") +
+         ((cur.mixMask & 1u) ? "checked" : "") + "> CHATBOT</label>";
+    h += String("<label class='chk'><input type='checkbox' name='mixwiki' ") +
+         ((cur.mixMask & 2u) ? "checked" : "") + "> WIKI</label>";
+    h += String("<label class='chk'><input type='checkbox' name='mixjokes' ") +
+         ((cur.mixMask & 4u) ? "checked" : "") + "> JOKES (dad jokes)</label>";
+    h += String("<label class='chk'><input type='checkbox' name='mixquotes' ") +
+         ((cur.mixMask & 8u) ? "checked" : "") + "> QUOTES</label>";
+    h += "<div class='hint'>NWS frequency is still controlled by NWS SET on "
+         "Page 7. If all are off, MIX falls back to CHATBOT.</div>";
     h += "<label>DeepSeek API key (optional paid provider)</label>"
          "<input type='password' name='dskey' maxlength='160' value='" +
          htmlEscape(cur.deepseekKey) + "'>"
@@ -372,6 +383,12 @@ static Settings settingsFromForm(const Settings& base, bool forceDemo) {
     s.pauseGroq = server.hasArg("pausegroq");
     s.deepseekPeakSaver = server.hasArg("dssave");
     s.pjEnabled = server.hasArg("pjen");
+    uint8_t mixMask = 0;
+    if (server.hasArg("mixcb")) mixMask |= 1u;
+    if (server.hasArg("mixwiki")) mixMask |= 2u;
+    if (server.hasArg("mixjokes")) mixMask |= 4u;
+    if (server.hasArg("mixquotes")) mixMask |= 8u;
+    s.mixMask = mixMask;
     s.demoMode = forceDemo ? true : server.hasArg("demo");
     s.invertDisplay = server.hasArg("invert");
     s.colorSwap = server.hasArg("rgbswap");
